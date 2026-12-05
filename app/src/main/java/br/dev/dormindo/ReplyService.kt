@@ -44,6 +44,7 @@ class ReplyService : NotificationListenerService() {
         // Identifica a conversa (nome do grupo ou do contato)
         val chat = (convTitle ?: title).trim()
         if (chat.isEmpty() || chat.equals("WhatsApp", ignoreCase = true)) return
+        if (!Prefs.isAllowed(this, chat)) return
         if (Prefs.alreadyReplied(this, chat)) return
 
         // Procura o botão "Responder" da notificação

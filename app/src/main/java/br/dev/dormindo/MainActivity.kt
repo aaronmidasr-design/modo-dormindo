@@ -21,6 +21,7 @@ class MainActivity : Activity() {
     private lateinit var bigButton: Button
     private lateinit var status: TextView
     private lateinit var msgInput: EditText
+    private lateinit var onlyInput: EditText
     private lateinit var accessButton: Button
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -42,7 +43,7 @@ class MainActivity : Activity() {
         })
 
         root.addView(TextView(this).apply {
-            text = "Responde automático no WhatsApp enquanto você dorme. Cada conversa recebe só uma resposta por vez que você ativa."
+            text = "Responde automático no WhatsApp enquanto você dorme. Cada contato recebe só uma resposta por vez que você ativa."
             textSize = 14f
             setTextColor(Color.parseColor("#AAB3CC"))
             setPadding(0, dp(6), 0, dp(20))
@@ -66,6 +67,16 @@ class MainActivity : Activity() {
             gravity = Gravity.TOP
         }
         root.addView(msgInput)
+
+        root.addView(label("Responder só para (separe por vírgula, vazio = todo mundo):"))
+        onlyInput = EditText(this).apply {
+            setText(Prefs.onlyContacts(this@MainActivity))
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            hint = "Todo mundo"
+            setSingleLine()
+        }
+        root.addView(onlyInput)
 
         root.addView(CheckBox(this).apply {
             text = "Responder grupos também"
@@ -118,6 +129,7 @@ class MainActivity : Activity() {
     private fun saveMessage() {
         val m = msgInput.text.toString().trim()
         Prefs.setMessage(this, m.ifEmpty { Prefs.DEFAULT_MSG })
+        Prefs.setOnlyContacts(this, onlyInput.text.toString().trim())
     }
 
     private fun refresh() {

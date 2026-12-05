@@ -13,6 +13,7 @@ object Prefs {
     private const val KEY_GROUPS = "groups"
     private const val KEY_REPLIED = "replied"
     private const val KEY_COUNT = "count"
+    private const val KEY_ONLY = "only"
 
     const val DEFAULT_MSG = "Oi! Tô dormindo agora 😴 Te respondo assim que acordar."
 
@@ -36,6 +37,23 @@ object Prefs {
 
     fun replyGroups(c: Context) = sp(c).getBoolean(KEY_GROUPS, false)
     fun setReplyGroups(c: Context, v: Boolean) = sp(c).edit().putBoolean(KEY_GROUPS, v).apply()
+
+    /** Nomes separados por vírgula. Vazio = responde todo mundo. */
+    fun onlyContacts(c: Context): String = sp(c).getString(KEY_ONLY, "Passa Fome") ?: ""
+    fun setOnlyContacts(c: Context, v: String) = sp(c).edit().putString(KEY_ONLY, v).apply()
+
+    private fun norm(t: String) = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "")
+        .lowercase()
+        .filter { it.isLetterOrDigit() }
+
+    /** O contato está na lista? (ignora maiúsculas, acentos, espaços e emojis) */
+    fun isAllowed(c: Context, chat: String): Boolean {
+        val names = onlyContacts(c).split(",").map { norm(it) }.filter { it.isNotEmpty() }
+        if (names.isEmpty()) return true
+        val n = norm(chat)
+        return names.any { n.contains(it) }
+    }
 
     fun alreadyReplied(c: Context, chat: String) =
         sp(c).getStringSet(KEY_REPLIED, emptySet())!!.contains(chat)
