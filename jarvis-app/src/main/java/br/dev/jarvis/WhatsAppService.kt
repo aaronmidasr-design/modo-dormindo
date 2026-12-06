@@ -8,12 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.speech.tts.TextToSpeech
-import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
@@ -24,17 +20,57 @@ class WhatsAppService : NotificationListenerService() {
 
     private val pacotes = setOf("com.whatsapp", "com.whatsapp.w4b")
     private val vistos = LinkedHashMap<String, Long>()
-    private var tts: TextToSpeech? = null
-    private var ttsOk = false
-    private val ui = Handler(Looper.getMainLooper())
+
+    @Volatile private var conectado = false
 
     override fun onListenerConnected() {
         criarCanais(this)
+        conectado = true
+        thread(name = "jarvis-pedidos") { buscarPedidos() }
+    }
+
+    override fun onListenerDisconnected() {
+        conectado = false
     }
 
     override fun onDestroy() {
-        tts?.shutdown()
+        conectado = false
         super.onDestroy()
+    }
+
+    /** Fica conferindo se o PC pediu pra mandar alguma mensagem ("Jarvis, manda pro Fulano..."). */
+    private fun buscarPedidos() {
+        while (conectado) {
+            try {
+                if (Cfg.pc(this).isNotBlank() && WhatsStore.ativo(this)) {
+                    val arr = Brain.pedidosWhats(this)
+                    for (i in 0 until arr.length()) executarPedido(arr.getJSONObject(i))
+                }
+            } catch (_: Throwable) {}
+            Thread.sleep(3000)
+        }
+    }
+
+    private fun executarPedido(p: org.json.JSONObject) {
+        val id = p.optString("id")
+        val contato = p.optString("contato")
+        val texto = p.optString("texto")
+        val r = org.json.JSONObject().put("id", id)
+        val direto = WhatsStore.contatoComResposta(contato)
+        if (direto != null && WhatsStore.responder(this, direto, texto)) {
+            r.put("estado", "enviado").put("nome", direto)
+        } else {
+            val semPermissao = Build.VERSION.SDK_INT >= 23 &&
+                checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+            val achados = if (semPermissao) emptyList() else WhatsStore.buscarNaAgenda(this, contato)
+            when {
+                semPermissao -> r.put("estado", "erro").put("erro",
+                    "O app Jarvis do celular não tem acesso aos contatos. Abra 💬 no app e toque em “Permitir contatos”.")
+                achados.isEmpty() -> r.put("estado", "erro").put("erro", "Não achei “$contato” nos contatos do celular.")
+                else -> r.put("estado", "sem_conversa").put("numero", achados[0].numero).put("nome", achados[0].nome)
+            }
+        }
+        try { Brain.resultadoWhats(this, r) } catch (_: Throwable) {}
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -124,10 +160,15 @@ class WhatsAppService : NotificationListenerService() {
         val avisa = sempre || ordem.indexOf(nivel) <= ordem.indexOf(WhatsStore.avisarDesde(this))
 
         if (avisa) notificar(m, sempre)
-        if (sempre) falar("${m.contato} disse: ${m.texto}")
-        else if (nivel == "urgente" && WhatsStore.falarUrgentes(this)) falar("Mensagem urgente de ${m.contato}: ${m.texto}")
-        if (avisa && WhatsStore.avisarNoPc(this) && Cfg.pc(this).isNotBlank()) {
-            try { Brain.avisarPc(this, m) } catch (_: Throwable) {}
+        // leitura em voz alta: SÓ pelo PC. Com o PC desligado, o celular não lê nada.
+        val fala = when {
+            sempre -> "${m.contato} disse: ${m.texto}"
+            nivel == "urgente" && WhatsStore.falarUrgentes(this) -> "Mensagem urgente de ${m.contato}: ${m.texto}"
+            else -> null
+        }
+        val mostrarNoPc = avisa && WhatsStore.avisarNoPc(this)
+        if ((mostrarNoPc || fala != null) && Cfg.pc(this).isNotBlank()) {
+            try { Brain.avisarPc(this, m, fala) } catch (_: Throwable) {}
         }
     }
 
@@ -170,23 +211,6 @@ class WhatsAppService : NotificationListenerService() {
     @Suppress("DEPRECATION")
     private fun construtor(canal: String) =
         if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, canal) else Notification.Builder(this)
-
-    private fun falar(texto: String) {
-        ui.post {
-            val t = texto.take(400)
-            if (tts == null) {
-                tts = TextToSpeech(this) { st ->
-                    ttsOk = st == TextToSpeech.SUCCESS
-                    if (ttsOk) {
-                        tts?.language = Locale("pt", "BR")
-                        tts?.speak(t, TextToSpeech.QUEUE_ADD, null, "w")
-                    }
-                }
-            } else if (ttsOk) {
-                tts?.speak(t, TextToSpeech.QUEUE_ADD, null, "w")
-            }
-        }
-    }
 
     companion object {
         const val CANAL_URGENTE = "whats_urgente"

@@ -565,6 +565,7 @@ class Janela:
         linha.pack(fill="x", pady=(8, 0))
         self.chip_voz = self._chip(linha, self.alternar_voz)
         self.chip_tela = self._chip(linha, self.alternar_tela)
+        self.chip_escuta = self._chip(linha, self.alternar_escuta)
         self._atualizar_chips()
 
         self.btn_enviar = BotaoRedondo(linha, T["painel"], T["botao"], T["botao_txt"], "↑", 34, self.f_seta)
@@ -604,6 +605,8 @@ class Janela:
         self._pintar_chip(self.chip_voz, "🔊  Voz ligada" if J.FALAR else "🔇  Voz desligada", J.FALAR)
         nomes = {"auto": "👁  Tela: automático", "sempre": "👁  Tela: sempre", "nunca": "👁  Tela: nunca"}
         self._pintar_chip(self.chip_tela, nomes.get(J.TELA, nomes["auto"]), J.TELA != "nunca")
+        self._pintar_chip(self.chip_escuta, "👂  Ouvindo “Jarvis”" if J.ESCUTA_ATIVA else "👂  “Jarvis” desligado",
+                          J.ESCUTA_ATIVA)
 
     def _placeholder(self, mostrar):
         T = self.T
@@ -1032,7 +1035,7 @@ class Janela:
         m.tk_popup(x, y)
 
     # ================================================= diálogos
-    def _dialogo(self, titulo, valor="", confirmar=None, campos=None):
+    def _dialogo(self, titulo, valor="", confirmar=None, campos=None, ok=None):
         """Janela pequena no mesmo estilo.
         - confirmar="texto": devolve True/None
         - campos=[(chave, rótulo, valor, multilinha)]: devolve dict ou None
@@ -1079,17 +1082,19 @@ class Janela:
         botoes = tk.Frame(top, bg=T["bg"])
         botoes.pack(fill="x", padx=22, pady=18)
 
-        def ok(_e=None):
+        rotulo_ok = ok or ("Apagar" if confirmar else "Salvar")
+
+        def ok_fn(_e=None):
             if confirmar:
                 res["v"] = True
             else:
                 vals = {k: (w.get("1.0", "end").rstrip() if m else w.get().strip()) for k, (w, m) in widgets.items()}
                 res["v"] = vals if campos else vals["_"]
             top.destroy()
-        self._botao_texto(botoes, "Apagar" if confirmar else "Salvar", ok, cheio=True).pack(side="right")
+        self._botao_texto(botoes, rotulo_ok, ok_fn, cheio=True).pack(side="right")
         self._botao_texto(botoes, "Cancelar", top.destroy).pack(side="right", padx=6)
         if not any(m for _w, m in widgets.values()):
-            top.bind("<Return>", ok)
+            top.bind("<Return>", ok_fn)
         top.bind("<Escape>", lambda e: top.destroy())
         top.update_idletasks()
         x = self.root.winfo_rootx() + (self.root.winfo_width() - top.winfo_width()) // 2
@@ -1282,6 +1287,17 @@ class Janela:
         salvar_config(self.cfg)
         self._atualizar_chips()
 
+    def alternar_escuta(self):
+        novo = not J.ESCUTA_ATIVA
+        if novo and J.whisper_model is None:
+            self._status("o microfone ainda está carregando...")
+            return
+        J.ligar_escuta(novo)
+        self.cfg["escuta"] = novo
+        salvar_config(self.cfg)
+        self._atualizar_chips()
+        self._status("diga “Jarvis” pra falar comigo" if novo else "pronto")
+
     def alternar_tela(self):
         ordem = ["auto", "sempre", "nunca"]
         J.TELA = ordem[(ordem.index(J.TELA) + 1) % 3] if J.TELA in ordem else "auto"
@@ -1301,7 +1317,30 @@ class Janela:
         J.parar_fala()
         self._desenhar("voce", texto)
         self._no_fim()
+        pedido = J.entender_envio(texto)
+        if pedido is not None:
+            self._whats_digitado(*pedido)
+            return
         threading.Thread(target=J.atender, args=(texto, "pc", self.view[1]), daemon=True).start()
+
+    def _whats_digitado(self, contato, texto):
+        """'manda mensagem pro Fulano dizendo ...' escrito na janela."""
+        if not contato:
+            contato = self._dialogo("Mandar WhatsApp pra quem?")
+            if not contato:
+                return
+        r = self._dialogo(f"Mandar WhatsApp pro {contato}", ok="Enviar",
+                          campos=[("texto", "Mensagem (confira antes de enviar)", texto or "", True)])
+        if not r or not r["texto"].strip():
+            self._desenhar("jarvis", "Beleza, não mandei.")
+            return
+        self._desenhar("jarvis", f"Mandando pro {contato}…")
+        self._no_fim()
+
+        def trabalho():
+            res = J.mandar_whatsapp(contato, r["texto"].strip())
+            self.fila.put(("msg", {"texto": res}))
+        threading.Thread(target=trabalho, daemon=True).start()
 
     def mic_apertou(self, _e=None):
         if J.whisper_model is None:
@@ -1365,9 +1404,51 @@ class Janela:
         r.place(relx=1.0, rely=1.0, x=-20, y=-20 - 110 * len(avisos), anchor="se")
         self.root.after(12000 if d.get("nivel") == "urgente" else 7000, lambda: r.winfo_exists() and r.destroy())
 
+    def _cartao_confirmacao(self, d):
+        """Confirmação de envio pedida por voz: dá pra editar o texto e clicar, ou responder 'sim'."""
+        T = self.T
+        self._fechar_confirmacao()
+        r = Redondo(self.root, T["bg"], T["painel"], raio=16, pad=(18, 14), borda=T["ok"])
+        tk.Label(r.dentro, text=f"💬  Mandar WhatsApp pro {d['contato']}?", font=self.f_txt_b, fg=T["texto"],
+                 bg=T["painel"], anchor="w").pack(fill="x")
+        tk.Label(r.dentro, text="Diga “sim” ou “não”, ou edite e clique.", font=self.f_peq, fg=T["fraco"],
+                 bg=T["painel"], anchor="w").pack(fill="x", pady=(2, 6))
+        caixa = tk.Text(r.dentro, height=3, width=46, wrap="word", bd=0, bg=T["bg"], fg=T["texto"],
+                        insertbackground=T["texto"], font=self.f_txt, highlightthickness=1,
+                        highlightbackground=T["borda"], padx=8, pady=6)
+        caixa.insert("1.0", d["texto"])
+        caixa.pack(fill="x")
+        bts = tk.Frame(r.dentro, bg=T["painel"])
+        bts.pack(fill="x", pady=(10, 0))
+
+        def responder(ok):
+            if J.confirmacao.get("evento") is not None:
+                J.confirmacao["texto"] = caixa.get("1.0", "end").strip()
+                J.confirmacao["ok"] = ok
+                J.confirmacao["evento"].set()
+            self._fechar_confirmacao()
+        self._botao_texto(bts, "Enviar", lambda: responder(True), cheio=True).pack(side="right")
+        self._botao_texto(bts, "Cancelar", lambda: responder(False)).pack(side="right", padx=6)
+        r.place(relx=0.5, rely=1.0, y=-130, anchor="s")
+        self._confirmacao_widget = r
+
+    def _fechar_confirmacao(self):
+        w = getattr(self, "_confirmacao_widget", None)
+        if w is not None and w.winfo_exists():
+            w.destroy()
+        self._confirmacao_widget = None
+
     def _tratar(self, tipo, d):
         if tipo == "_imagem":
             return self._aplicar_imagem(d)
+        if tipo == "_chips":
+            if self.ent is not None:
+                self._atualizar_chips()
+            return
+        if tipo == "confirmar_whats":
+            return self._cartao_confirmacao(d)
+        if tipo == "fechar_confirmacao":
+            return self._fechar_confirmacao()
         if tipo == "whatsapp":
             return self._aviso(d)
         ctx = d.get("ctx")
@@ -1410,6 +1491,12 @@ class Janela:
         elif tipo == "info":
             self.info_txt = d["texto"]
             self.lbl_info.configure(text=d["texto"])
+        elif tipo == "msg":           # falas do Jarvis fora do chat normal (ex.: mandar WhatsApp)
+            if self.view[0] == "chat" and self.cv is not None:
+                self._desenhar("jarvis", d["texto"])
+                self._no_fim()
+            else:
+                self._aviso({"nivel": "jarvis", "contato": "Jarvis", "texto": d["texto"]})
 
 
 # ---------------------------------------------------------------- inicialização
@@ -1464,6 +1551,9 @@ def iniciar_sistemas(jan):
             headers={"Content-Type": "application/json"}), timeout=180).read()
     except Exception:
         pass
+    if jan.cfg.get("escuta") and J.whisper_model is not None:
+        J.ligar_escuta(True)
+        jan.fila.put(("_chips", {}))
     ev("status", texto="pronto")
     criar_atalho()
 

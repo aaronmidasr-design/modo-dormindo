@@ -694,8 +694,9 @@ def perguntar_ia(pergunta, tela=None, origem="pc", ctx="geral"):
 
 
 # ---------------------------- VOZ (falar) ----------------------------
-def falar(texto):
-    if not FALAR or not texto:
+def falar(texto, forcar=False):
+    """forcar=True fala mesmo com a voz desligada (perguntas e avisos do WhatsApp)."""
+    if (not FALAR and not forcar) or not texto:
         return
     falando.set()
     evento("status", texto="falando")
@@ -900,9 +901,19 @@ def iniciar_servidor(chave):
                 nivel, resumo = classificar_mensagem(str(dados.get("contato", ""))[:80], str(dados.get("texto", "")))
                 return self._json(200, {"nivel": nivel, "resumo": resumo})
 
-            if self.path == "/aviso_whatsapp":   # o celular avisa o PC (aparece na janela)
+            if self.path == "/aviso_whatsapp":   # o celular avisa o PC (aparece na janela e pode falar)
                 evento("whatsapp", contato=str(dados.get("contato", ""))[:80], texto=str(dados.get("texto", ""))[:500],
                        nivel=str(dados.get("nivel", "normal")), resumo=str(dados.get("resumo", ""))[:140])
+                fala = str(dados.get("falar") or "").strip()
+                if fala:
+                    threading.Thread(target=falar, args=(fala[:500], True), daemon=True).start()
+                return self._json(200, {"ok": True})
+
+            if self.path == "/whats/pendentes":  # o celular busca pedidos de mensagem feitos no PC
+                return self._json(200, {"pedidos": pegar_pedidos_whats()})
+
+            if self.path == "/whats/resultado":
+                resultado_pedido_whats(dados)
                 return self._json(200, {"ok": True})
 
             if self.path == "/nova":          # compatibilidade: conversa nova no chat
@@ -976,7 +987,11 @@ def ouvir_tecla():
             continue
         print("\n🎙️  ouvindo... (solte a tecla quando terminar)")
         evento("status", texto="ouvindo")
-        audio = gravar_enquanto_segura()
+        _gravando_manual.set()
+        try:
+            audio = gravar_enquanto_segura()
+        finally:
+            _gravando_manual.clear()
         processar_audio(audio)
 
 
@@ -992,9 +1007,337 @@ def processar_audio(audio):
         evento("status", texto="pronto")
         return
     print(f"Você (voz): {texto}")
+    processar_comando(texto, "voz")
+
+
+# ---------------------------- MANDAR WHATSAPP PELO PC ----------------------------
+# Como funciona:
+#  1) o PC cria um "pedido" e o app do celular (que confere a cada poucos segundos) pega ele;
+#  2) se a pessoa te mandou mensagem há pouco, o celular responde sozinho pela notificação;
+#  3) se não, o celular manda o número da agenda e o PC abre o WhatsApp do computador e aperta Enter.
+_CMD_WHATS = re.compile(
+    r"^(?:(?:ei|ô|o|ok)\s+)?(?:jarvis[,!.]?\s+)?(?:eu\s+)?(?:quero\s+|queria\s+|pode\s+|consegue\s+|por favor\s+)?"
+    r"(?:mandar|manda|mande|enviar|envia|envie|responder|responde|responda|escrever|escreve)"
+    r"(?:\s+uma?)?(?:\s+(?:mensagem|msg|zap|whats|whatsapp))?(?:\s+de\s+texto)?(?:\s+no\s+(?:zap|whats|whatsapp))?"
+    r"\s+(?:pro|pra|para o|para a|para|ao|à|pro contato|pra contato)\s+(.+)$", re.I)
+_CMD_WHATS2 = re.compile(
+    r"^(?:jarvis[,!.]?\s+)?(?:eu\s+)?(?:quero\s+|pode\s+)?(?:mandar|manda|mande|enviar|envia|envie)"
+    r"\s+(?:um\s+|uma\s+)?(.+?)\s+(?:pro|pra|para o|para a|para|ao|à)\s+(.+)$", re.I)
+_CMD_SO = re.compile(r"^(?:jarvis[,!.]?\s+)?(?:eu\s+)?(?:quero\s+|queria\s+)?(?:mandar|enviar|escrever)\s+(?:uma?\s+)?"
+                     r"(?:mensagem|msg|zap|whats|whatsapp)(?:\s+de\s+texto)?(?:\s+no\s+(?:zap|whats|whatsapp))?$", re.I)
+
+
+def entender_envio(frase):
+    """'manda mensagem pro Passa Fome dizendo eae' -> ('Passa Fome', 'eae'); ('X', None) se faltar o texto;
+    ('', None) se faltar tudo; None se não é pedido de mandar mensagem."""
+    f = frase.strip().rstrip(".!")
+    if _CMD_SO.match(f):
+        return "", None
+    m = _CMD_WHATS.match(f)
+    if not m:
+        m2 = _CMD_WHATS2.match(f)
+        if not m2 or re.fullmatch(r"(mensagem|msg|zap|whats|whatsapp)", m2.group(1).strip(), re.I):
+            return None
+        return m2.group(2).strip(), m2.group(1).strip()
+    resto = m.group(1).strip()
+    sep = re.search(r"\s*[:\-–]\s+|,?\s+(?:dizendo|falando|que)\s+", resto, re.I)
+    if sep:
+        txt = re.sub(r"^que\s+", "", resto[sep.end():].strip(), flags=re.I)
+        return resto[:sep.start()].strip(), (txt or None)
+    return resto.rstrip("?"), None
+
+
+pedidos_whats = {}           # id -> {contato, texto, estado, ...}
+_trava_pedidos = threading.Lock()
+ultimo_contato_celular = [0.0]   # quando o celular conferiu pedidos pela última vez
+
+
+def celular_online():
+    return time.time() - ultimo_contato_celular[0] < 20
+
+
+def pegar_pedidos_whats():
+    """Chamado pelo celular: entrega os pedidos novos."""
+    ultimo_contato_celular[0] = time.time()
+    with _trava_pedidos:
+        novos = [dict(id=i, contato=p["contato"], texto=p["texto"])
+                 for i, p in pedidos_whats.items() if p["estado"] == "novo"]
+        for n in novos:
+            pedidos_whats[n["id"]]["estado"] = "entregue"
+        return novos
+
+
+def resultado_pedido_whats(d):
+    with _trava_pedidos:
+        p = pedidos_whats.get(d.get("id"))
+        if not p:
+            return
+        p.update({k: d[k] for k in ("estado", "numero", "nome", "erro") if k in d})
+        p["pronto"].set()
+
+
+def mandar_whatsapp(contato, texto):
+    """Manda de verdade (já confirmado). Devolve uma frase dizendo o que aconteceu."""
+    pid = secrets.token_hex(4)
+    with _trava_pedidos:
+        pedidos_whats[pid] = {"contato": contato, "texto": texto, "estado": "novo", "pronto": threading.Event(),
+                              "criado": time.time()}
+    p = pedidos_whats[pid]
+    if not p["pronto"].wait(12 if celular_online() else 6):
+        with _trava_pedidos:
+            pedidos_whats.pop(pid, None)
+        return ("O celular não respondeu. Deixa o app Jarvis aberto no celular, com o leitor de WhatsApp "
+                "ligado e conectado ao PC, e tenta de novo.")
+    with _trava_pedidos:
+        pedidos_whats.pop(pid, None)
+    if p["estado"] == "enviado":
+        return f"Mandei pro {p.get('nome') or contato}."
+    if p["estado"] == "sem_conversa" and p.get("numero"):
+        return abrir_whatsapp_no_pc(p["numero"], texto, p.get("nome") or contato)
+    return p.get("erro") or f"Não consegui mandar pro {contato}."
+
+
+def abrir_whatsapp_no_pc(numero, texto, nome):
+    """Abre a conversa no WhatsApp do computador com o texto pronto e aperta Enter."""
+    import urllib.parse
+    d = re.sub(r"\D", "", numero).lstrip("0")
+    if len(d) in (10, 11):
+        d = "55" + d
+    q = urllib.parse.quote(texto)
+    if sys.platform != "win32":
+        return f"Achei o número do {nome}, mas só sei abrir o WhatsApp no Windows."
+    try:
+        os.startfile(f"whatsapp://send?phone={d}&text={q}")
+        app = True
+    except Exception:
+        import webbrowser
+        webbrowser.open(f"https://web.whatsapp.com/send?phone={d}&text={q}")
+        app = False
+    # espera a janela do WhatsApp ficar na frente e aperta Enter
+    limite = time.time() + (12 if app else 30)
+    while time.time() < limite:
+        time.sleep(0.8)
+        if "whatsapp" in _titulo_janela_ativa().lower():
+            time.sleep(2.5 if app else 6)       # tempo da conversa carregar
+            if "whatsapp" in _titulo_janela_ativa().lower():
+                try:
+                    import keyboard
+                    keyboard.send("enter")
+                    return f"Mandei pro {nome} pelo WhatsApp do computador."
+                except Exception:
+                    break
+            break
+    return f"Abri a conversa com o {nome} no WhatsApp do computador com o texto pronto. É só apertar Enter."
+
+
+def _titulo_janela_ativa():
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        h = u.GetForegroundWindow()
+        n = u.GetWindowTextLengthW(h)
+        b = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(h, b, n + 1)
+        return b.value
+    except Exception:
+        return ""
+
+
+# confirmação pendente (a janela mostra os botões; a voz também pode confirmar)
+confirmacao = {"evento": None, "ok": None, "texto": None}
+_SIM = re.compile(r"\b(sim|pode|manda|mande|envia|envie|confirm\w*|isso|claro|beleza|bora|ok|okay|vai)\b", re.I)
+_NAO = re.compile(r"\b(n[ãa]o|cancela\w*|para|esquece|deixa)\b", re.I)
+
+
+def confirmar_envio(contato, texto, por_voz):
+    """Pergunta se pode mandar. Devolve o texto final (dá pra editar na janela) ou None."""
+    ev = threading.Event()
+    confirmacao.update(evento=ev, ok=None, texto=texto)
+    evento("confirmar_whats", contato=contato, texto=texto)
+    if por_voz:
+        falar(f"Mando pro {contato}: {texto}. Confirma?", forcar=True)
+        resposta = ouvir_uma_frase(6)
+        if resposta and not ev.is_set():
+            if _NAO.search(resposta):
+                confirmacao["ok"] = False
+                ev.set()
+            elif _SIM.search(resposta):
+                confirmacao["ok"] = True
+                ev.set()
+    ev.wait(120)
+    evento("fechar_confirmacao")
+    ok = confirmacao["ok"]
+    final = confirmacao.get("texto") or texto
+    confirmacao.update(evento=None, ok=None, texto=None)
+    return final if ok else None
+
+
+def fluxo_whats(contato, texto, por_voz=True):
+    """'Jarvis, manda mensagem pro Fulano dizendo ...' (pergunta o que faltar)."""
+    def dizer(t):
+        evento("msg", texto=t)
+        if por_voz:
+            falar(t, forcar=True)
+
+    if not contato:
+        dizer("Pra quem você quer mandar?")
+        contato = ouvir_uma_frase(8) if por_voz else None
+        if not contato:
+            return dizer("Não entendi pra quem. Tenta de novo: manda mensagem pro fulano dizendo...")
+        contato = contato.strip(" .!?")
+    if not texto:
+        dizer(f"O que você quer mandar pro {contato}?")
+        texto = ouvir_uma_frase(15) if por_voz else None
+        if not texto:
+            return dizer("Não ouvi a mensagem. Cancelei.")
+    final = confirmar_envio(contato, texto, por_voz)
+    if final is None:
+        return dizer("Beleza, não mandei.")
+    evento("status", texto=f"mandando pro {contato}...")
+    dizer(mandar_whatsapp(contato, final))
+    evento("status", texto="pronto")
+
+
+def processar_comando(texto, origem="voz"):
+    """Tudo que você fala (F9, 🎤 ou 'Jarvis...') passa por aqui."""
+    pedido = entender_envio(texto)
     ctx = CTX_VOZ
-    evento("usuario", texto=texto, origem="voz", ctx=ctx)
-    threading.Thread(target=atender, args=(texto, "voz", ctx), daemon=True).start()
+    evento("usuario", texto=texto, origem=origem, ctx=ctx)
+    if pedido is not None:
+        threading.Thread(target=fluxo_whats, args=(pedido[0], pedido[1], True), daemon=True).start()
+    else:
+        threading.Thread(target=atender, args=(texto, origem, ctx), daemon=True).start()
+
+
+# ---------------------------- ACORDAR COM "JARVIS" ----------------------------
+ESCUTA_ATIVA = False
+_gravando_manual = threading.Event()     # F9/🎤 em uso: a escuta contínua pausa
+_PALAVRA = re.compile(r"\b(jarvis|j[aá]rvis|jarves|jarv[ií]s|djarvis|jarbas|jarviz|charvis|jervis)\b[,.!?]?\s*", re.I)
+_fila_frases = None          # falas soltas (procura o "Jarvis" nelas)
+_fila_respostas = None       # respostas às perguntas do Jarvis ("Confirma?", "O que mandar?")
+_esperando_resposta = threading.Event()
+_escuta_thread = None
+
+
+def _ouvir_frases():
+    """Escuta o microfone o tempo todo e separa as falas (pelo volume)."""
+    import numpy as np
+    import sounddevice as sd
+    import queue as q
+    blocos = q.Queue()
+
+    def cb(indata, frames, t, status):
+        blocos.put(indata[:, 0].copy())
+
+    ruido = 0.006
+    falando_agora = False
+    pedacos, silencio, duracao = [], 0.0, 0.0
+    with sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=480, callback=cb):
+        while True:
+            b = blocos.get()
+            if not ESCUTA_ATIVA or falando.is_set() or _gravando_manual.is_set():
+                pedacos, falando_agora = [], False
+                continue
+            rms = float(np.sqrt(np.mean(b ** 2)))
+            limiar = max(0.012, ruido * 3.2)
+            if not falando_agora:
+                ruido = ruido * 0.98 + rms * 0.02 if rms < limiar else ruido
+                pedacos = (pedacos + [b])[-10:]        # guarda 0,3 s antes da fala
+                if rms > limiar:
+                    falando_agora, silencio, duracao = True, 0.0, 0.0
+                continue
+            pedacos.append(b)
+            duracao += 0.03
+            silencio = silencio + 0.03 if rms < limiar * 0.7 else 0.0
+            if silencio > 0.8 or duracao > 12:
+                audio = np.concatenate(pedacos)
+                pedacos, falando_agora = [], False
+                if duracao > 0.5:
+                    (_fila_respostas if _esperando_resposta.is_set() else _fila_frases).put(audio)
+
+
+def ouvir_uma_frase(espera=8):
+    """Espera a próxima fala (usada nas perguntas do Jarvis) e devolve o texto."""
+    if whisper_model is None:
+        return None
+    if ESCUTA_ATIVA and _fila_respostas is not None:
+        evento("status", texto="ouvindo")
+        _esperando_resposta.set()
+        try:
+            while not _fila_respostas.empty():
+                _fila_respostas.get_nowait()
+            audio = _fila_respostas.get(timeout=espera)
+        except Exception:
+            return None
+        finally:
+            _esperando_resposta.clear()
+    else:
+        # escuta contínua desligada: grava até ficar em silêncio
+        import numpy as np
+        import sounddevice as sd
+        evento("status", texto="ouvindo")
+        _gravando_manual.set()
+        try:
+            dados = sd.rec(int(16000 * espera), samplerate=16000, channels=1, dtype="float32")
+            inicio, ultimo_som = time.time(), None
+            while time.time() - inicio < espera:
+                time.sleep(0.1)
+                n = int((time.time() - inicio) * 16000)
+                trecho = dados[max(0, n - 4800):n, 0]
+                if len(trecho) and float(np.sqrt(np.mean(trecho ** 2))) > 0.015:
+                    ultimo_som = time.time()
+                elif ultimo_som and time.time() - ultimo_som > 1.0:
+                    break
+            sd.stop()
+            fim = int((time.time() - inicio) * 16000)
+            audio = dados[:fim, 0]
+        finally:
+            _gravando_manual.clear()
+        if ultimo_som is None:
+            return None
+    evento("status", texto="entendendo")
+    t = transcrever(audio)
+    evento("status", texto="pronto")
+    return t or None
+
+
+def _loop_palavra():
+    while True:
+        audio = _fila_frases.get()
+        if not ESCUTA_ATIVA or whisper_model is None or trava.locked() or confirmacao["evento"] is not None:
+            continue
+        try:
+            segs, _ = whisper_model.transcribe(audio, language="pt", beam_size=1, vad_filter=True,
+                                               initial_prompt="Jarvis, manda uma mensagem.")
+            texto = " ".join(s.text for s in segs).strip()
+        except Exception:
+            continue
+        m = _PALAVRA.search(texto)
+        if not m or m.start() > 12:          # "Jarvis" tem que vir no começo da frase
+            continue
+        resto = texto[m.end():].strip(" ,.!?")
+        print(f"\n👂 ouvi: {texto}")
+        if len(resto.split()) < 2:
+            evento("status", texto="ouvindo")
+            falar("Sim?", forcar=True)
+            resto = ouvir_uma_frase(10)
+            if not resto:
+                evento("status", texto="pronto")
+                continue
+        processar_comando(resto, "voz")
+
+
+def ligar_escuta(ativa):
+    """Liga/desliga a escuta da palavra 'Jarvis'."""
+    global ESCUTA_ATIVA, _fila_frases, _fila_respostas, _escuta_thread
+    ESCUTA_ATIVA = bool(ativa)
+    if ESCUTA_ATIVA and _escuta_thread is None:
+        import queue as q
+        _fila_frases = q.Queue()
+        _fila_respostas = q.Queue()
+        _escuta_thread = threading.Thread(target=_ouvir_frases, daemon=True)
+        _escuta_thread.start()
+        threading.Thread(target=_loop_palavra, daemon=True).start()
 
 
 def checar_ollama():

@@ -108,6 +108,7 @@ class WhatsAppActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         envio.permissao(requestCode, grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
+        if (requestCode == 71) desenharLista()
     }
 
     private fun temAcesso(): Boolean {
@@ -145,10 +146,10 @@ class WhatsAppActivity : Activity() {
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         }
         cfg.addView(niveis)
-        cfg.addView(chave("Falar em voz alta as urgentes", WhatsStore.falarUrgentes(this)) { WhatsStore.setFalarUrgentes(this, it) })
+        cfg.addView(chave("Ler as urgentes em voz alta no PC", WhatsStore.falarUrgentes(this)) { WhatsStore.setFalarUrgentes(this, it) })
         cfg.addView(chave("Avisar também na janela do PC", WhatsStore.avisarNoPc(this)) { WhatsStore.setAvisarNoPc(this, it) })
 
-        cfg.addView(txt("Contatos que ele SEMPRE lê em voz alta", T.fraco, 12f).apply { setPadding(0, dp(12), 0, dp(2)) })
+        cfg.addView(txt("Contatos que ele SEMPRE lê em voz alta (no PC)", T.fraco, 12f).apply { setPadding(0, dp(12), 0, dp(2)) })
         cfg.addView(txt("Nome como está salvo no WhatsApp ou número. Separe por vírgula.", T.fraco, 11f))
         val campo = EditText(this).apply {
             setText(WhatsStore.sempreLer(this@WhatsAppActivity)); hint = "ex.: Passa Fome, Mãe, 51999998888"
@@ -159,7 +160,16 @@ class WhatsAppActivity : Activity() {
             WhatsStore.setSempreLer(this, campo.text.toString().trim())
             Toast.makeText(this, "Salvo ✓", Toast.LENGTH_SHORT).show()
         })
-        cfg.addView(txt("🚫 Grupos são sempre ignorados: ele não lê nem responde.", T.fraco, 12f).apply { setPadding(0, dp(10), 0, 0) })
+        cfg.addView(txt("🔊 A leitura em voz alta é sempre no PC. Com o PC desligado, o celular não lê nada (só notifica).",
+            T.fraco, 12f).apply { setPadding(0, dp(10), 0, 0) })
+        cfg.addView(txt("🚫 Grupos são sempre ignorados: ele não lê nem responde.", T.fraco, 12f).apply { setPadding(0, dp(6), 0, 0) })
+        if (Build.VERSION.SDK_INT >= 23 &&
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            cfg.addView(txt("Pra mandar mensagem pelo PC pra quem não te escreveu agora, o Jarvis precisa ver seus contatos.",
+                T.fraco, 12f).apply { setPadding(0, dp(12), 0, dp(6)) })
+            cfg.addView(botao("Permitir contatos", true) {
+                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 71) })
+        }
 
         // ---- mensagens
         val msgs = WhatsStore.mensagens(this)

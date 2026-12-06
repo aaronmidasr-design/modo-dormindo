@@ -119,10 +119,16 @@ object Brain {
         return r.optString("nivel", "normal") to r.optString("resumo")
     }
 
-    fun avisarPc(c: Context, m: MsgWhats) {
+    /** Avisa o PC (cartão na janela) e, se [fala] não for vazia, o PC lê em voz alta. */
+    fun avisarPc(c: Context, m: MsgWhats, fala: String?) {
         postPc(c, "/aviso_whatsapp", JSONObject().put("contato", m.contato).put("texto", m.texto)
-            .put("nivel", m.nivel).put("resumo", m.resumo), 8_000)
+            .put("nivel", m.nivel).put("resumo", m.resumo).put("falar", fala ?: ""), 8_000)
     }
+
+    /** Pedidos de "mandar WhatsApp" feitos no PC. */
+    fun pedidosWhats(c: Context): JSONArray = postPc(c, "/whats/pendentes", JSONObject(), 8_000).getJSONArray("pedidos")
+
+    fun resultadoWhats(c: Context, r: JSONObject) { postPc(c, "/whats/resultado", r, 8_000) }
 
     // ---------------- projetos (guardados no PC) ----------------
 

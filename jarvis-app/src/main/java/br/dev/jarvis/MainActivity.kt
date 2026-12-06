@@ -185,6 +185,7 @@ class MainActivity : Activity() {
             textSize = 12f
             setTextColor(T.fraco)
             text = "● conectando…"
+            setOnClickListener { explicarConexao() }
         }
         nomes.addView(status)
         barra.addView(nomes, LinearLayout.LayoutParams(0, -2, 1f))
@@ -457,7 +458,7 @@ class MainActivity : Activity() {
             status.text = "● conectado ao PC"
             status.setTextColor(T.ok)
         } else {
-            status.text = "● PC fora — usando o Qwen do celular"
+            status.text = "● PC fora — toque pra ver o motivo"
             status.setTextColor(T.alerta)
         }
     }
@@ -580,14 +581,40 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private var motivoPcFora = ""
+
     private fun testarConexao() {
         status.text = "● conectando…"
         status.setTextColor(T.fraco)
         Thread {
-            val ok = try { Brain.ping(this); true } catch (_: Throwable) { false }
+            val ok = try { Brain.ping(this); true } catch (t: Throwable) {
+                motivoPcFora = t.message ?: t.javaClass.simpleName; false }
             ui.post { statusConectado(ok) }
             if (ok) sincronizar()
         }.start()
+    }
+
+    /** Toque no status "PC fora" → explica o motivo e o que fazer. */
+    private fun explicarConexao() {
+        val endereco = Cfg.pc(this).ifBlank { "(não configurado)" }
+        val dicas = when {
+            Cfg.pc(this).isBlank() -> "Coloque o endereço e a chave que aparecem na barra lateral do Jarvis no PC (⋯ › Configurações)."
+            motivoPcFora.contains("chave", true) -> "A chave está diferente da que aparece no PC. Confira no ⋯."
+            motivoPcFora.contains("timed out", true) || motivoPcFora.contains("timeout", true) ||
+                motivoPcFora.contains("failed to connect", true) || motivoPcFora.contains("unreachable", true) ->
+                "• O Jarvis está aberto no PC?\n• Celular e PC no mesmo Wi-Fi (sem VPN no celular)?\n" +
+                    "• O endereço mudou? Confira na barra lateral do Jarvis no PC.\n" +
+                    "• Firewall do Windows: libere o Python (python e pythonw) em “Redes privadas”."
+            else -> "Confira se o Jarvis está aberto no PC e se o endereço e a chave batem."
+        }
+        AlertDialog.Builder(this, if (T.escuro) android.R.style.Theme_DeviceDefault_Dialog_Alert
+                                  else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+            .setTitle("Conexão com o PC")
+            .setMessage("Endereço: $endereco\n\nErro: ${motivoPcFora.ifBlank { "—" }}\n\n$dicas")
+            .setPositiveButton("Tentar de novo") { _, _ -> testarConexao() }
+            .setNeutralButton("Configurações") { _, _ -> abrirConfig() }
+            .setNegativeButton("Fechar", null)
+            .show()
     }
 
     private fun abrirConfig() {
