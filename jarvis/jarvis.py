@@ -184,52 +184,337 @@ def _nada(*a, **k):
 # A janela (jarvis_janela.py) troca isso por uma função que atualiza a tela.
 # Tipos: inicio, token(texto), fim(texto), usuario(texto, origem), status(texto), erro(texto)
 evento = _nada
-historico = []          # o que vai pro modelo: {role, content}
-registro = []           # o que aparece na tela: {quem, texto, origem, hora}
-CONVERSA_ARQ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conversa.json")
-PASTA_CONVERSAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conversas")
-_trava_arquivo = threading.Lock()
+# ---------------------------- CONVERSAS E PROJETOS ----------------------------
+# conversas/<id>.json  -> {id, titulo, lugar, criado, atualizado, registro: [{quem, texto, origem, hora}]}
+#   lugar = "geral" (aba Conversas) ou "idProjeto/idParte"
+# projetos.json        -> [{id, nome, criado, partes: [{id, nome, notas}]}]
+_BASE = os.path.dirname(os.path.abspath(__file__))
+PASTA_CONVERSAS = os.path.join(_BASE, "conversas")
+PROJETOS_ARQ = os.path.join(_BASE, "projetos.json")
+CONVERSA_ANTIGA = os.path.join(_BASE, "conversa.json")   # formato da versão anterior
+
+conversas = {}          # id -> conversa
+projetos = []
+_trava_dados = threading.RLock()
 
 
-def carregar_conversa():
-    registro.clear()
-    historico.clear()
-    try:
-        with open(CONVERSA_ARQ, encoding="utf-8") as f:
-            registro.extend(json.load(f))
-    except Exception:
-        return
+def _agora():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _titulo_de(registro):
     for r in registro:
-        if r.get("quem") in ("voce", "jarvis"):
-            historico.append({"role": "user" if r["quem"] == "voce" else "assistant", "content": r["texto"]})
+        if r.get("quem") == "voce" and r.get("texto"):
+            t = " ".join(r["texto"].split())
+            return t[:48] + ("…" if len(t) > 48 else "")
+    return "Nova conversa"
 
 
-def salvar_conversa():
-    with _trava_arquivo:
+def _salvar_conversa(c):
+    os.makedirs(PASTA_CONVERSAS, exist_ok=True)
+    arq = os.path.join(PASTA_CONVERSAS, c["id"] + ".json")
+    tmp = arq + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, arq)
+
+
+def _salvar_projetos():
+    tmp = PROJETOS_ARQ + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(projetos, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, PROJETOS_ARQ)
+
+
+def carregar_dados():
+    """Lê tudo do disco (e converte o formato antigo, se tiver)."""
+    with _trava_dados:
+        conversas.clear()
+        projetos.clear()
+        os.makedirs(PASTA_CONVERSAS, exist_ok=True)
+        for nome in sorted(os.listdir(PASTA_CONVERSAS)):
+            if not nome.endswith(".json"):
+                continue
+            caminho = os.path.join(PASTA_CONVERSAS, nome)
+            try:
+                with open(caminho, encoding="utf-8") as f:
+                    d = json.load(f)
+            except Exception:
+                continue
+            if isinstance(d, list):      # arquivo antigo (só a lista de mensagens)
+                d = {"id": secrets.token_hex(4), "titulo": _titulo_de(d), "lugar": "geral",
+                     "criado": nome[:-5].replace("_", " "), "atualizado": nome[:-5].replace("_", " "),
+                     "registro": d}
+                _salvar_conversa(d)
+                os.remove(caminho)
+            conversas[d["id"]] = d
+        if os.path.exists(CONVERSA_ANTIGA):
+            try:
+                with open(CONVERSA_ANTIGA, encoding="utf-8") as f:
+                    reg = json.load(f)
+                if reg:
+                    c = {"id": secrets.token_hex(4), "titulo": _titulo_de(reg), "lugar": "geral",
+                         "criado": _agora(), "atualizado": _agora(), "registro": reg}
+                    conversas[c["id"]] = c
+                    _salvar_conversa(c)
+                os.remove(CONVERSA_ANTIGA)
+            except Exception:
+                pass
         try:
-            tmp = CONVERSA_ARQ + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(registro, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, CONVERSA_ARQ)
-        except Exception as e:
-            print(f"  (não consegui salvar a conversa: {e})")
-
-
-def nova_conversa():
-    """Arquiva a conversa atual em conversas/ e começa outra."""
-    if registro:
-        try:
-            os.makedirs(PASTA_CONVERSAS, exist_ok=True)
-            nome = time.strftime("%Y-%m-%d_%H-%M-%S") + ".json"
-            with open(os.path.join(PASTA_CONVERSAS, nome), "w", encoding="utf-8") as f:
-                json.dump(registro, f, ensure_ascii=False, indent=1)
+            with open(PROJETOS_ARQ, encoding="utf-8") as f:
+                projetos.extend(json.load(f))
         except Exception:
             pass
-    registro.clear()
-    historico.clear()
-    salvar_conversa()
-falando = threading.Event()
-whisper_model = None
+        for p in projetos:              # partes da versão anterior guardavam o chat dentro
+            for x in p["partes"]:
+                reg = x.pop("registro", None)
+                if reg:
+                    c = {"id": secrets.token_hex(4), "titulo": _titulo_de(reg), "lugar": f"{p['id']}/{x['id']}",
+                         "criado": _agora(), "atualizado": _agora(), "registro": reg}
+                    conversas[c["id"]] = c
+                    _salvar_conversa(c)
+        if projetos:
+            _salvar_projetos()
+
+
+def lista_conversas(lugar="geral"):
+    with _trava_dados:
+        cs = [c for c in conversas.values() if c.get("lugar", "geral") == lugar]
+        cs.sort(key=lambda c: c.get("atualizado", ""), reverse=True)
+        return [{"id": c["id"], "titulo": c["titulo"], "atualizado": c.get("atualizado", ""),
+                 "mensagens": len(c["registro"])} for c in cs]
+
+
+def nova_conversa(lugar="geral"):
+    """Cria uma conversa vazia e devolve o id. Se já tem uma vazia nesse lugar, reaproveita."""
+    with _trava_dados:
+        for c in conversas.values():
+            if c.get("lugar") == lugar and not c["registro"]:
+                return c["id"]
+        c = {"id": secrets.token_hex(4), "titulo": "Nova conversa", "lugar": lugar,
+             "criado": _agora(), "atualizado": _agora(), "registro": []}
+        conversas[c["id"]] = c
+        _salvar_conversa(c)
+    evento("conversas")
+    return c["id"]
+
+
+def conversa_recente(lugar="geral"):
+    l = lista_conversas(lugar)
+    return l[0]["id"] if l else nova_conversa(lugar)
+
+
+def resolver_ctx(ctx):
+    """ctx pode ser o id da conversa, ou 'geral' (= conversa mais recente do chat)."""
+    if not ctx or ctx == "geral":
+        return conversa_recente("geral")
+    if ctx in conversas:
+        return ctx
+    raise ValueError("essa conversa não existe mais")
+
+
+def registro_de(ctx):
+    return conversas[resolver_ctx(ctx)]["registro"]
+
+
+def acao_conversa(acao, d):
+    cid = d.get("id")
+    with _trava_dados:
+        c = conversas.get(cid)
+        if acao == "renomear" and c:
+            c["titulo"] = str(d.get("titulo", "")).strip()[:80] or c["titulo"]
+            _salvar_conversa(c)
+        elif acao == "apagar" and c:
+            del conversas[cid]
+            try:
+                os.remove(os.path.join(PASTA_CONVERSAS, cid + ".json"))
+            except Exception:
+                pass
+        elif acao == "nova":
+            return nova_conversa(str(d.get("lugar", "geral")))
+        else:
+            raise ValueError("ação inválida")
+    evento("conversas")
+    return None
+
+
+def guardar_troca(ctx, pergunta, resposta, origem):
+    with _trava_dados:
+        c = conversas[resolver_ctx(ctx)]
+        hora = time.strftime("%H:%M")
+        c["registro"].append({"quem": "voce", "texto": pergunta, "origem": origem, "hora": hora})
+        c["registro"].append({"quem": "jarvis", "texto": resposta, "origem": origem, "hora": hora})
+        if c["titulo"] == "Nova conversa":
+            c["titulo"] = _titulo_de(c["registro"])
+        c["atualizado"] = _agora()
+        _salvar_conversa(c)
+    evento("conversas")
+
+
+def achar_projeto(pid):
+    return next((p for p in projetos if p["id"] == pid), None)
+
+
+def achar_parte(pid, parte_id):
+    p = achar_projeto(pid)
+    if not p:
+        return None, None
+    return p, next((x for x in p["partes"] if x["id"] == parte_id), None)
+
+
+PASTA_ARQUIVOS = os.path.join(_BASE, "projetos_arquivos")
+STATUS_VALIDOS = ["Ideia", "Planejando", "Em andamento", "Pausado", "Concluído"]
+
+
+def salvar_arquivo(nome_original, dados_bytes):
+    """Guarda uma imagem dos projetos e devolve o nome salvo."""
+    os.makedirs(PASTA_ARQUIVOS, exist_ok=True)
+    ext = os.path.splitext(nome_original)[1].lower() or ".png"
+    if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"):
+        raise ValueError("só imagens (png, jpg, gif, webp)")
+    nome = secrets.token_hex(6) + ext
+    with open(os.path.join(PASTA_ARQUIVOS, nome), "wb") as f:
+        f.write(dados_bytes)
+    return nome
+
+
+def caminho_arquivo(nome):
+    nome = os.path.basename(nome)
+    c = os.path.join(PASTA_ARQUIVOS, nome)
+    return c if os.path.isfile(c) else None
+
+
+def _achar_bloco(x, bid):
+    return next((b for b in x.setdefault("blocos", []) if b["id"] == bid), None)
+
+
+def acao_projeto(acao, d):
+    """Todas as mudanças nos projetos passam por aqui (janela e celular)."""
+    nome = str(d.get("nome", "")).strip()[:80]
+    res = None
+    with _trava_dados:
+        if acao == "criar_projeto" and nome:
+            p = {"id": secrets.token_hex(4), "nome": nome, "criado": _agora(), "resumo": "",
+                 "status": "Ideia", "partes": []}
+            projetos.append(p)
+            res = p["id"]
+        elif acao in ("renomear_projeto", "editar_projeto", "apagar_projeto"):
+            p = achar_projeto(d.get("id"))
+            if not p:
+                raise ValueError("projeto não existe")
+            if acao == "renomear_projeto" and nome:
+                p["nome"] = nome
+            elif acao == "editar_projeto":
+                if "resumo" in d:
+                    p["resumo"] = str(d["resumo"])[:8000]
+                if "logo" in d:
+                    p["logo"] = os.path.basename(str(d["logo"])) if d["logo"] else ""
+                if isinstance(d.get("info"), list):
+                    p["info"] = [{"rotulo": str(i.get("rotulo", ""))[:60], "valor": str(i.get("valor", ""))[:400]}
+                                 for i in d["info"] if isinstance(i, dict) and (i.get("rotulo") or i.get("valor"))][:30]
+                if d.get("status") in STATUS_VALIDOS:
+                    p["status"] = d["status"]
+            elif acao == "apagar_projeto":
+                projetos.remove(p)
+        elif acao == "criar_parte" and nome:
+            p = achar_projeto(d.get("id"))
+            if not p:
+                raise ValueError("projeto não existe")
+            x = {"id": secrets.token_hex(4), "nome": nome, "status": "Ideia", "progresso": None,
+                 "resumo": "", "blocos": []}
+            p["partes"].append(x)
+            res = x["id"]
+        elif acao in ("renomear_parte", "apagar_parte", "editar_parte", "add_bloco", "editar_bloco",
+                      "apagar_bloco", "mover_bloco"):
+            p, x = achar_parte(d.get("id"), d.get("parte"))
+            if not x:
+                raise ValueError("parte não existe")
+            x.setdefault("blocos", [])
+            if acao == "renomear_parte" and nome:
+                x["nome"] = nome
+            elif acao == "apagar_parte":
+                p["partes"].remove(x)
+            elif acao == "editar_parte":
+                if "resumo" in d:
+                    x["resumo"] = str(d["resumo"])[:8000]
+                if d.get("status") in STATUS_VALIDOS:
+                    x["status"] = d["status"]
+                if "progresso" in d:
+                    try:
+                        x["progresso"] = max(0, min(100, int(d["progresso"])))
+                    except (TypeError, ValueError):
+                        x["progresso"] = None
+            elif acao == "add_bloco":
+                tipo = d.get("tipo")
+                if tipo not in ("texto", "imagem", "noticia", "link"):
+                    raise ValueError("tipo de bloco inválido")
+                b = {"id": secrets.token_hex(4), "tipo": tipo, "criado": _agora()}
+                for k in ("titulo", "texto", "arquivo", "url", "fonte", "data"):
+                    if d.get(k):
+                        b[k] = str(d[k])[:6000]
+                x["blocos"].append(b)
+                res = b["id"]
+            elif acao == "editar_bloco":
+                b = _achar_bloco(x, d.get("bloco"))
+                if not b:
+                    raise ValueError("bloco não existe")
+                for k in ("titulo", "texto", "url", "fonte", "data"):
+                    if k in d:
+                        b[k] = str(d[k])[:6000]
+            elif acao == "apagar_bloco":
+                b = _achar_bloco(x, d.get("bloco"))
+                if b:
+                    x["blocos"].remove(b)
+            elif acao == "mover_bloco":
+                b = _achar_bloco(x, d.get("bloco"))
+                if b:
+                    i = x["blocos"].index(b)
+                    j = max(0, min(len(x["blocos"]) - 1, i + (1 if d.get("direcao") == "baixo" else -1)))
+                    x["blocos"].insert(j, x["blocos"].pop(i))
+        else:
+            raise ValueError("ação inválida")
+        _salvar_projetos()
+    evento("projetos")
+    return res
+
+
+def _apagar_conversas_do_lugar(lugar):
+    for cid in [c["id"] for c in conversas.values() if c.get("lugar") == lugar]:
+        del conversas[cid]
+        try:
+            os.remove(os.path.join(PASTA_CONVERSAS, cid + ".json"))
+        except Exception:
+            pass
+
+
+def resumo_projetos():
+    """Projetos completos (é pouca coisa, então vai tudo)."""
+    with _trava_dados:
+        return json.loads(json.dumps(projetos))
+
+
+def contexto_prompt(ctx=None):
+    """Resumo dos projetos do usuário, pro Jarvis poder falar sobre eles."""
+    with _trava_dados:
+        if not projetos:
+            return ""
+        linhas = []
+        for p in projetos:
+            l = f"- {p['nome']} ({p.get('status', '?')})"
+            if p.get("info"):
+                l += " [" + "; ".join(f"{i['rotulo']}: {i['valor']}" for i in p["info"])[:300] + "]"
+            if p.get("resumo"):
+                l += ": " + " ".join(p["resumo"].split())[:220]
+            linhas.append(l)
+            for x in p["partes"]:
+                prog = f", {x['progresso']}%" if x.get("progresso") is not None else ""
+                l = f"   • parte {x['nome']} ({x.get('status', '?')}{prog})"
+                if x.get("resumo"):
+                    l += ": " + " ".join(x["resumo"].split())[:220]
+                linhas.append(l)
+    texto = "\n".join(linhas)[:2500]
+    return (f"\n\nProjetos do {NOME} (aba Projetos do Jarvis). Use isso se ele perguntar sobre os "
+            f"projetos dele:\n{texto}")
 
 
 # ---------------------------- TELA ----------------------------
@@ -257,6 +542,10 @@ def limpar(texto):
 
 
 _sem_ferramentas = False   # vira True se o modelo não aceitar ferramentas
+
+
+_ctx_atual = "geral"
+CTX_VOZ = "geral"      # a janela muda isso pra fala (F9/🎤) ir pra parte de projeto aberta
 
 
 def _chamar_ollama(mensagens, usar_ferramentas):
@@ -291,15 +580,17 @@ def _chamar_ollama(mensagens, usar_ferramentas):
             pedaco = msg.get("content", "")
             if pedaco:
                 texto += pedaco
-                evento("token", texto=pedaco)
+                evento("token", texto=pedaco, ctx=_ctx_atual)
                 print(pedaco, end="", flush=True)
             if parte.get("done"):
                 break
     return texto, chamadas
 
 
-def perguntar_ia(pergunta, tela=None, origem="pc"):
+def perguntar_ia(pergunta, tela=None, origem="pc", ctx="geral"):
     global _sem_ferramentas
+    ctx = resolver_ctx(ctx)
+    reg = registro_de(ctx)
     com_tela = precisa_tela(pergunta, tela)
     msg = {"role": "user", "content": pergunta}
     if com_tela:
@@ -310,8 +601,13 @@ def perguntar_ia(pergunta, tela=None, origem="pc"):
             com_tela = False
             print(f"  (não consegui tirar print: {e})")
 
-    mensagens = [{"role": "system", "content": system_prompt(com_tela)}] + historico[-12:] + [msg]
-    evento("inicio")
+    anteriores = [{"role": "user" if r["quem"] == "voce" else "assistant", "content": r["texto"]}
+                  for r in reg[-12:] if r.get("quem") in ("voce", "jarvis")]
+    sistema = system_prompt(com_tela) + contexto_prompt(ctx)
+    global _ctx_atual
+    _ctx_atual = ctx
+    mensagens = [{"role": "system", "content": sistema}] + anteriores + [msg]
+    evento("inicio", ctx=ctx)
     evento("status", texto="pensando...")
     print("JARVIS: ", end="", flush=True)
 
@@ -339,14 +635,8 @@ def perguntar_ia(pergunta, tela=None, origem="pc"):
 
     print("\n")
     resposta = limpar(resposta)
-    evento("fim", texto=resposta)
-    # guarda só o texto no histórico (sem as imagens, pra não pesar)
-    historico.append({"role": "user", "content": pergunta})
-    historico.append({"role": "assistant", "content": resposta})
-    hora = time.strftime("%H:%M")
-    registro.append({"quem": "voce", "texto": pergunta, "origem": origem, "hora": hora})
-    registro.append({"quem": "jarvis", "texto": resposta, "origem": origem, "hora": hora})
-    salvar_conversa()
+    evento("fim", texto=resposta, ctx=ctx)
+    guardar_troca(ctx, pergunta, resposta, origem)
     return resposta
 
 
@@ -483,53 +773,102 @@ def iniciar_servidor(chave):
         def _autorizado(self):
             return secrets.compare_digest(self.headers.get("X-Chave", ""), chave)
 
+        def _ler_json(self):
+            n = int(self.headers.get("Content-Length", "0"))
+            return json.loads(self.rfile.read(n) or b"{}")
+
         def do_GET(self):
-            if self.path == "/ping":
-                if not self._autorizado():
-                    return self._json(401, {"erro": "chave errada"})
+            import urllib.parse as up
+            url = up.urlparse(self.path)
+            qs = up.parse_qs(url.query)
+            if not self._autorizado():
+                return self._json(401, {"erro": "chave errada"})
+            if url.path == "/ping":
                 return self._json(200, {"ok": True, "modelo": MODELO, "nome": NOME})
-            if self.path == "/conversa":
-                if not self._autorizado():
-                    return self._json(401, {"erro": "chave errada"})
-                return self._json(200, {"mensagens": registro[-200:]})
+            if url.path == "/projetos":
+                return self._json(200, {"projetos": resumo_projetos(), "status": STATUS_VALIDOS})
+            if url.path.startswith("/arquivo/"):
+                c = caminho_arquivo(up.unquote(url.path[len("/arquivo/"):]))
+                if not c:
+                    return self._json(404, {"erro": "arquivo não existe"})
+                with open(c, "rb") as f:
+                    b = f.read()
+                tipos = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                         ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp"}
+                self.send_response(200)
+                self.send_header("Content-Type", tipos.get(os.path.splitext(c)[1].lower(), "application/octet-stream"))
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
+            if url.path == "/conversas":
+                return self._json(200, {"conversas": lista_conversas(qs.get("lugar", ["geral"])[0])})
+            if url.path == "/conversa":
+                try:
+                    cid = resolver_ctx(qs.get("ctx", ["geral"])[0])
+                    c = conversas[cid]
+                    return self._json(200, {"id": cid, "titulo": c["titulo"], "lugar": c.get("lugar", "geral"),
+                                            "mensagens": c["registro"][-200:]})
+                except (ValueError, KeyError) as e:
+                    return self._json(404, {"erro": str(e)})
             self._json(404, {"erro": "não existe"})
 
         def do_POST(self):
-            if self.path == "/nova":
-                if not self._autorizado():
-                    return self._json(401, {"erro": "chave errada"})
-                if not trava.acquire(timeout=30):
-                    return self._json(503, {"erro": "ocupado"})
-                try:
-                    nova_conversa()
-                    evento("nova")
-                finally:
-                    trava.release()
-                return self._json(200, {"ok": True})
-            if self.path != "/chat":
-                return self._json(404, {"erro": "não existe"})
             if not self._autorizado():
                 return self._json(401, {"erro": "chave errada"})
             try:
-                n = int(self.headers.get("Content-Length", "0"))
-                dados = json.loads(self.rfile.read(n) or b"{}")
-                texto = str(dados.get("texto", "")).strip()
+                dados = self._ler_json()
             except Exception:
                 return self._json(400, {"erro": "pedido inválido"})
+
+            if self.path == "/projetos":
+                try:
+                    novo = acao_projeto(str(dados.get("acao", "")), dados)
+                except Exception as e:
+                    return self._json(400, {"erro": str(e)})
+                return self._json(200, {"ok": True, "novo_id": novo, "projetos": resumo_projetos()})
+
+            if self.path == "/arquivo":         # imagem enviada pelo celular (base64)
+                try:
+                    import base64 as b64
+                    nome = salvar_arquivo(str(dados.get("nome", "foto.jpg")), b64.b64decode(dados.get("base64", "")))
+                except Exception as e:
+                    return self._json(400, {"erro": str(e)})
+                return self._json(200, {"ok": True, "arquivo": nome})
+
+            if self.path == "/conversas":
+                try:
+                    novo = acao_conversa(str(dados.get("acao", "")), dados)
+                except Exception as e:
+                    return self._json(400, {"erro": str(e)})
+                return self._json(200, {"ok": True, "novo_id": novo})
+
+            if self.path == "/nova":          # compatibilidade: conversa nova no chat
+                cid = nova_conversa(str(dados.get("lugar", "geral")))
+                return self._json(200, {"ok": True, "id": cid})
+
+            if self.path != "/chat":
+                return self._json(404, {"erro": "não existe"})
+            texto = str(dados.get("texto", "")).strip()
             if not texto:
                 return self._json(400, {"erro": "texto vazio"})
-            if dados.get("limpar"):
-                nova_conversa()
+            try:
+                ctx = str(dados.get("ctx", "geral"))
+                if dados.get("limpar") and ctx == "geral":
+                    ctx = nova_conversa("geral")
+                ctx = resolver_ctx(ctx)
+            except ValueError as e:
+                return self._json(404, {"erro": str(e)})
             if not trava.acquire(timeout=120):
                 return self._json(503, {"erro": "ocupado respondendo outra coisa"})
             try:
                 print(f"\nVocê (celular): {texto}")
-                evento("usuario", texto=texto, origem="celular")
+                evento("usuario", texto=texto, origem="celular", ctx=ctx)
                 resposta = perguntar_ia(texto, tela=None if dados.get("tela", True) else "nunca",
-                                        origem="celular")
+                                        origem="celular", ctx=ctx)
                 if dados.get("falar_no_pc"):
                     threading.Thread(target=falar, args=(resposta,), daemon=True).start()
-                self._json(200, {"resposta": resposta})
+                self._json(200, {"resposta": resposta, "ctx": ctx})
             except Exception as e:
                 self._json(500, {"erro": str(e)})
             finally:
@@ -543,12 +882,12 @@ def iniciar_servidor(chave):
 
 
 # ---------------------------- LOOP ----------------------------
-def atender(pergunta, origem="pc"):
+def atender(pergunta, origem="pc", ctx="geral"):
     if not trava.acquire(blocking=False):
         print("  (calma, ainda tô respondendo a anterior)")
         return
     try:
-        resposta = perguntar_ia(pergunta, origem=origem)
+        resposta = perguntar_ia(pergunta, origem=origem, ctx=ctx)
         falar(resposta)
     except urllib.error.URLError as e:
         print(f"\n❌ Não achei o Ollama ({e}). Ele está aberto? Rode: ollama serve")
@@ -591,8 +930,9 @@ def processar_audio(audio):
         evento("status", texto="pronto")
         return
     print(f"Você (voz): {texto}")
-    evento("usuario", texto=texto, origem="voz")
-    threading.Thread(target=atender, args=(texto, "voz"), daemon=True).start()
+    ctx = CTX_VOZ
+    evento("usuario", texto=texto, origem="voz", ctx=ctx)
+    threading.Thread(target=atender, args=(texto, "voz", ctx), daemon=True).start()
 
 
 def checar_ollama():
@@ -608,7 +948,7 @@ def checar_ollama():
 
 
 def main():
-    carregar_conversa()
+    carregar_dados()
     print("=" * 52)
     print("  J.A.R.V.I.S. — iniciando")
     print("=" * 52)

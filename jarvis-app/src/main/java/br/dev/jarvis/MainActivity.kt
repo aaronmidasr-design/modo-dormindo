@@ -29,26 +29,6 @@ import java.util.Locale
 
 class MainActivity : Activity() {
 
-    /** Cores no estilo do app do Claude. */
-    private class Tema(escuro: Boolean) {
-        val bg = cor(if (escuro) "#262624" else "#FAF9F5")
-        val painel = cor(if (escuro) "#30302E" else "#FFFFFF")
-        val bolha = cor(if (escuro) "#141413" else "#F0EEE6")
-        val borda = cor(if (escuro) "#3E3E38" else "#E3E0D5")
-        val texto = cor(if (escuro) "#FAF9F5" else "#141413")
-        val fraco = cor(if (escuro) "#A6A39A" else "#73726C")
-        val chipOn = cor(if (escuro) "#3B3B36" else "#F0EEE6")
-        val botao = cor(if (escuro) "#FAF9F5" else "#141413")
-        val botaoTxt = cor(if (escuro) "#262624" else "#FAF9F5")
-        val ok = cor(if (escuro) "#7DBE8A" else "#3F8F55")
-        val alerta = cor(if (escuro) "#E0B860" else "#A77B12")
-        val erro = cor(if (escuro) "#E5715E" else "#C4452D")
-        val gravando = cor("#E5484D")
-        val escuro = escuro
-
-        companion object { fun cor(h: String) = Color.parseColor(h) }
-    }
-
     private lateinit var T: Tema
     private lateinit var lista: LinearLayout
     private lateinit var scroll: ScrollView
@@ -157,7 +137,7 @@ class MainActivity : Activity() {
             val doPc = (try { Brain.conversa(this) } catch (_: Throwable) { null }) ?: return@Thread
             ui.post {
                 if (ocupado) return@post
-                if (doPc.isEmpty() && mensagens.isNotEmpty()) return@post
+                if (doPc.isEmpty() && mensagens.any { it.third == "offline" }) return@post
                 if (doPc != mensagens.toList()) {
                     mensagens.clear()
                     mensagens.addAll(doPc)
@@ -206,6 +186,8 @@ class MainActivity : Activity() {
         }
         nomes.addView(status)
         barra.addView(nomes, LinearLayout.LayoutParams(0, -2, 1f))
+        barra.addView(botaoTopo("📁") { startActivity(Intent(this, ProjetosActivity::class.java)) })
+        barra.addView(botaoTopo("☰") { mostrarConversas() })
         barra.addView(botaoTopo("＋") { limparConversa() })
         barra.addView(botaoTopo("⋯") { abrirConfig() })
         return barra
@@ -213,7 +195,7 @@ class MainActivity : Activity() {
 
     private fun botaoTopo(t: String, acao: () -> Unit) = TextView(this).apply {
         text = t
-        textSize = 20f
+        textSize = if (t == "📁") 17f else 20f
         gravity = Gravity.CENTER
         setTextColor(T.texto)
         layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
@@ -348,7 +330,9 @@ class MainActivity : Activity() {
 
     private fun minhaMensagem(texto: String, origem: String = "celular") {
         sairDaTelaInicial()
-        val rotulo = when (origem) { "pc" -> "💻 no PC"; "voz" -> "🎤 por voz no PC"; else -> null }
+        val rotulo = when (origem) {
+            "pc" -> "💻 no PC"; "voz" -> "🎤 por voz no PC"; "offline" -> "sem PC (Qwen do celular)"; else -> null
+        }
         if (rotulo != null) {
             lista.addView(TextView(this).apply {
                 text = rotulo; textSize = 11f; setTextColor(T.fraco)
@@ -426,8 +410,9 @@ class MainActivity : Activity() {
                     resp.text = res.texto
                     resp.setTextColor(T.texto)
                     statusConectado(res.origem == "PC")
-                    mensagens.add(Triple("voce", texto, "celular"))
-                    mensagens.add(Triple("jarvis", res.texto, "celular"))
+                    val org = if (res.origem == "PC") "celular" else "offline"
+                    mensagens.add(Triple("voce", texto, org))
+                    mensagens.add(Triple("jarvis", res.texto, org))
                     salvarLocal()
                     if (Cfg.falar(this) && ttsOk) tts?.speak(res.texto, TextToSpeech.QUEUE_FLUSH, null, "r")
                 }
@@ -485,6 +470,85 @@ class MainActivity : Activity() {
             val fala = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!fala.isNullOrBlank()) enviar(fala)
         }
+    }
+
+    /** Lista de conversas (igual à barra lateral do PC). */
+    private fun mostrarConversas() {
+        if (ocupado) return
+        Thread {
+            val lista = try { Brain.conversas(this) } catch (t: Throwable) { null }
+            ui.post {
+                if (lista == null) {
+                    Toast.makeText(this, "Precisa do PC conectado pra ver as conversas", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                val nomes = (listOf("＋  Nova conversa") + lista.map { it.second }).toTypedArray()
+                val atual = Cfg.conversaAtual(this)
+                AlertDialog.Builder(this, if (T.escuro) android.R.style.Theme_DeviceDefault_Dialog_Alert
+                                          else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+                    .setTitle("Conversas")
+                    .setItems(nomes) { _, i ->
+                        if (i == 0) limparConversa()
+                        else abrirConversa(lista[i - 1].first)
+                    }
+                    .setNegativeButton("Fechar", null)
+                    .show()
+                    .also { d ->
+                        lista.indexOfFirst { it.first == atual }.takeIf { it >= 0 }?.let { idx ->
+                            d.listView?.setItemChecked(idx + 1, true)
+                        }
+                        d.listView?.setOnItemLongClickListener { _, _, pos, _ ->
+                            if (pos == 0) return@setOnItemLongClickListener false
+                            d.dismiss()
+                            opcoesConversa(lista[pos - 1].first, lista[pos - 1].second)
+                            true
+                        }
+                    }
+            }
+        }.start()
+    }
+
+    private fun opcoesConversa(id: String, titulo: String) {
+        AlertDialog.Builder(this, if (T.escuro) android.R.style.Theme_DeviceDefault_Dialog_Alert
+                                  else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+            .setTitle(titulo)
+            .setItems(arrayOf("Renomear", "Apagar")) { _, i ->
+                if (i == 0) {
+                    val campo = EditText(this).apply { setText(titulo) }
+                    AlertDialog.Builder(this).setTitle("Renomear").setView(campo)
+                        .setPositiveButton("Salvar") { _, _ ->
+                            Thread {
+                                try {
+                                    Brain.acaoConversa(this, org.json.JSONObject().put("acao", "renomear")
+                                        .put("id", id).put("titulo", campo.text.toString()))
+                                } catch (_: Throwable) {}
+                            }.start()
+                        }.setNegativeButton("Cancelar", null).show()
+                } else {
+                    AlertDialog.Builder(this).setTitle("Apagar “$titulo”?")
+                        .setPositiveButton("Apagar") { _, _ ->
+                            Thread {
+                                try {
+                                    Brain.acaoConversa(this, org.json.JSONObject().put("acao", "apagar").put("id", id))
+                                } catch (_: Throwable) {}
+                                if (Cfg.conversaAtual(this) == id) {
+                                    Cfg.setConversaAtual(this, "geral")
+                                    ui.post { mensagens.clear(); salvarLocal(); redesenharTudo(); sincronizar() }
+                                }
+                            }.start()
+                        }.setNegativeButton("Cancelar", null).show()
+                }
+            }.show()
+    }
+
+    private fun abrirConversa(id: String) {
+        tts?.stop()
+        Cfg.setConversaAtual(this, id)
+        mensagens.clear()
+        salvarLocal()
+        Brain.limparLocal()
+        redesenharTudo()
+        sincronizar()
     }
 
     private fun limparConversa() {

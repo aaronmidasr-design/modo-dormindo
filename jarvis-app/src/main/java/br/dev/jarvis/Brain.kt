@@ -24,6 +24,9 @@ object Cfg {
     }
     fun chat(c: Context): String = sp(c).getString("chat", "[]") ?: "[]"
     fun setChat(c: Context, json: String) = sp(c).edit().putString("chat", json).apply()
+    /** id da conversa aberta no PC ("geral" = a mais recente). */
+    fun conversaAtual(c: Context): String = sp(c).getString("ctx", "geral") ?: "geral"
+    fun setConversaAtual(c: Context, v: String) = sp(c).edit().putString("ctx", v).apply()
     fun verTela(c: Context) = sp(c).getBoolean("tela", true)
     fun falar(c: Context) = sp(c).getBoolean("falar", true)
     fun pesquisar(c: Context) = sp(c).getBoolean("pesquisar", true)
@@ -75,11 +78,17 @@ object Brain {
 
     /** Conversa salva no PC: lista de (quem, texto, origem). */
     fun conversa(c: Context): List<Triple<String, String, String>> {
-        val con = abrir(urlPc(c, "/conversa"), "GET", 4_000, 10_000)
+        val con = abrir(urlPc(c, "/conversa?ctx=" + URLEncoder.encode(Cfg.conversaAtual(c), "UTF-8")), "GET", 4_000, 10_000)
         con.setRequestProperty("X-Chave", Cfg.chave(c))
         val (code, body) = ler(con)
+        if (code == 404 && Cfg.conversaAtual(c) != "geral") {
+            Cfg.setConversaAtual(c, "geral")
+            return conversa(c)
+        }
         if (code != 200) throw RuntimeException("HTTP $code")
-        val arr = JSONObject(body).getJSONArray("mensagens")
+        val j = JSONObject(body)
+        j.optString("id").takeIf { it.isNotBlank() }?.let { Cfg.setConversaAtual(c, it) }
+        val arr = j.getJSONArray("mensagens")
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
             Triple(o.optString("quem"), o.optString("texto"), o.optString("origem"))
@@ -89,10 +98,73 @@ object Brain {
     /** Começa conversa nova também no PC. */
     fun novaNoPc(c: Context) {
         if (Cfg.pc(c).isBlank()) return
-        val con = abrir(urlPc(c, "/nova"), "POST", 4_000, 30_000)
+        val r = postPc(c, "/conversas", JSONObject().put("acao", "nova").put("lugar", "geral"))
+        r.optString("novo_id").takeIf { it.isNotBlank() }?.let { Cfg.setConversaAtual(c, it) }
+    }
+
+    /** Lista de conversas do PC: (id, título, data). */
+    fun conversas(c: Context): List<Triple<String, String, String>> {
+        val arr = getPc(c, "/conversas").getJSONArray("conversas")
+        val atual = Cfg.conversaAtual(c)
+        return (0 until arr.length()).map { arr.getJSONObject(it) }
+            .filter { it.optInt("mensagens") > 0 || it.optString("id") == atual }
+            .map { Triple(it.optString("id"), it.optString("titulo"), it.optString("atualizado")) }
+    }
+
+    fun acaoConversa(c: Context, dados: JSONObject) = postPc(c, "/conversas", dados)
+
+    // ---------------- projetos (guardados no PC) ----------------
+
+    fun projetos(c: Context): JSONObject = getPc(c, "/projetos")
+
+    fun acaoProjeto(c: Context, dados: JSONObject): JSONObject = postPc(c, "/projetos", dados)
+
+    private val cacheImagens = android.util.LruCache<String, android.graphics.Bitmap>(24)
+
+    fun imagem(c: Context, nome: String, larguraMax: Int): android.graphics.Bitmap? {
+        cacheImagens.get(nome)?.let { return it }
+        val con = abrir(urlPc(c, "/arquivo/" + URLEncoder.encode(nome, "UTF-8")), "GET", 4_000, 30_000)
         con.setRequestProperty("X-Chave", Cfg.chave(c))
-        enviar(con, "{}".toByteArray())
-        ler(con)
+        try {
+            if (con.responseCode != 200) return null
+            val bytes = con.inputStream.use { it.readBytes() }
+            val opt = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opt)
+            var amostra = 1
+            while (opt.outWidth / (amostra * 2) >= larguraMax) amostra *= 2
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = amostra }) ?: return null
+            cacheImagens.put(nome, bmp)
+            return bmp
+        } finally {
+            con.disconnect()
+        }
+    }
+
+    /** Manda uma imagem pro PC e devolve o nome salvo. */
+    fun enviarImagem(c: Context, bytes: ByteArray, nome: String): String {
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        val r = postPc(c, "/arquivo", JSONObject().put("nome", nome).put("base64", b64), 120_000)
+        return r.getString("arquivo")
+    }
+
+    private fun getPc(c: Context, path: String): JSONObject {
+        val con = abrir(urlPc(c, path), "GET", 4_000, 15_000)
+        con.setRequestProperty("X-Chave", Cfg.chave(c))
+        val (code, body) = ler(con)
+        val j = try { JSONObject(body) } catch (_: Throwable) { JSONObject() }
+        if (code != 200) throw RuntimeException(j.optString("erro", "HTTP $code"))
+        return j
+    }
+
+    private fun postPc(c: Context, path: String, dados: JSONObject, timeout: Int = 30_000): JSONObject {
+        val con = abrir(urlPc(c, path), "POST", 4_000, timeout)
+        con.setRequestProperty("X-Chave", Cfg.chave(c))
+        enviar(con, dados.toString().toByteArray(Charsets.UTF_8))
+        val (code, body) = ler(con)
+        val j = try { JSONObject(body) } catch (_: Throwable) { JSONObject() }
+        if (code != 200) throw RuntimeException(j.optString("erro", "HTTP $code"))
+        return j
     }
 
     fun limparLocal() = historicoLocal.clear()
@@ -108,13 +180,19 @@ object Brain {
             .put("texto", texto)
             .put("tela", Cfg.verTela(c))
             .put("limpar", limpar)
+            .put("ctx", Cfg.conversaAtual(c))
             .toString().toByteArray(Charsets.UTF_8)
         val con = abrir(urlPc(c, "/chat"), "POST", 4_000, 300_000)
         con.setRequestProperty("X-Chave", Cfg.chave(c))
         enviar(con, body)
         val (code, resp) = ler(con)
         val json = try { JSONObject(resp) } catch (_: Throwable) { JSONObject() }
+        if (code == 404 && Cfg.conversaAtual(c) != "geral") {   // conversa apagada no PC
+            Cfg.setConversaAtual(c, "geral")
+            return perguntarPc(c, texto, limpar)
+        }
         if (code != 200) throw RuntimeException(json.optString("erro", "HTTP $code"))
+        json.optString("ctx").takeIf { it.isNotBlank() }?.let { Cfg.setConversaAtual(c, it) }
         return json.getString("resposta")
     }
 
