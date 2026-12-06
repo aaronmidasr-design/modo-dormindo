@@ -1713,6 +1713,14 @@ def ollama_rodando():
 
 def iniciar_sistemas(jan):
     ev = jan.receber_evento
+    # o servidor do celular sobe primeiro, pra o app não ficar "PC fora" enquanto o resto carrega
+    chave = J.chave_do_app()
+    try:
+        J.iniciar_servidor(chave)
+        ev("info", texto=f"📱 App do celular\n{J.meu_ip()}:{J.PORTA_APP}  ·  chave {chave}")
+    except Exception as e:
+        ev("info", texto=f"📱 O app do celular não vai conectar ({e}). Feche outro Jarvis aberto.")
+
     if not ollama_rodando():
         ev("status", texto="abrindo o Ollama...")
         try:
@@ -1740,13 +1748,6 @@ def iniciar_sistemas(jan):
         J.carregar_whisper()
     except Exception as e:
         ev("erro", texto=f"Não carreguei o reconhecimento de voz: {e}")
-
-    chave = J.chave_do_app()
-    try:
-        J.iniciar_servidor(chave)
-        ev("info", texto=f"📱 App do celular\n{J.meu_ip()}:{J.PORTA_APP}  ·  chave {chave}")
-    except Exception as e:
-        ev("info", texto=f"📱 O app do celular não vai conectar ({e}). Feche outro Jarvis aberto.")
 
     threading.Thread(target=J.ouvir_tecla, daemon=True).start()
 
