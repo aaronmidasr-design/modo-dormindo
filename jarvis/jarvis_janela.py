@@ -1678,29 +1678,34 @@ class Janela:
         threading.Thread(target=trabalho, daemon=True).start()
 
     def mic_apertou(self, _e=None):
+        """Clica e fala: ele para sozinho quando você termina (ou clica de novo pra enviar na hora)."""
         if J.whisper_model is None:
             self._status("o microfone ainda está carregando...")
             return
-        if self.gravando or J.trava.locked():
+        if self.gravando:                 # 2º clique = já terminei, pode enviar
+            self.gravando = False
+            return
+        if J.trava.locked():
             return
         J.parar_fala()
         self.gravando = True
         self.btn_mic.pintar(self.T["gravando"], "#FFFFFF")
-        self._status("ouvindo... solte pra enviar")
+        self._status("ouvindo... pode falar (envia sozinho quando você parar)")
 
         def trabalho():
-            audio = J.gravar(lambda: self.gravando)
+            J._gravando_manual.set()
+            try:
+                audio = J.gravar(lambda: self.gravando, parar_no_silencio=True)
+            finally:
+                J._gravando_manual.clear()
+                self.gravando = False
+                self.fila.put(("_mic_off", {}))
             J.processar_audio(audio)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
     def mic_soltou(self, _e=None):
-        if self.gravando:
-            self.gravando = False
-            try:
-                self.btn_mic.pintar(self.T["painel"], self.T["texto"])
-            except tk.TclError:
-                pass
+        pass                              # agora é clicar, não segurar
 
     # ================================================= eventos de outras threads
     def receber_evento(self, tipo, **dados):
@@ -1833,6 +1838,11 @@ class Janela:
         elif tipo == "info":
             self.info_txt = d["texto"]
             self.lbl_info.configure(text=d["texto"])
+        elif tipo == "_mic_off":
+            try:
+                self.btn_mic.pintar(self.T["painel"], self.T["texto"])
+            except tk.TclError:
+                pass
         elif tipo == "msg":           # falas do Jarvis fora do chat normal (ex.: mandar WhatsApp)
             if self.view[0] == "chat" and self.cv is not None:
                 self._desenhar("jarvis", d["texto"])

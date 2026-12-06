@@ -767,21 +767,56 @@ def falar(texto, forcar=False):
         evento("status", texto="pronto")
 
 
+def _pedacos_fala(texto, tam=220):
+    """Divide em pedaços de algumas frases: começa a falar o 1º enquanto prepara o próximo."""
+    frases = re.split(r"(?<=[.!?…])\s+|\n+", texto.strip())
+    out, atual = [], ""
+    for f in frases:
+        if not f.strip():
+            continue
+        if atual and len(atual) + len(f) > tam:
+            out.append(atual)
+            atual = f
+        else:
+            atual = (atual + " " + f).strip()
+        if not out and len(atual) > 60:     # o 1º pedaço curto = começa a falar mais rápido
+            out.append(atual)
+            atual = ""
+    if atual:
+        out.append(atual)
+    return out
+
+
 def _falar_edge(texto):
     import edge_tts
     import pygame
-    arq = os.path.join(tempfile.gettempdir(), "jarvis_fala.mp3")
-    asyncio.run(edge_tts.Communicate(texto, VOZ, rate="+8%").save(arq))
+    import concurrent.futures as cf
+    pedacos = _pedacos_fala(texto) or [texto]
+
+    def gerar(i, t):
+        arq = os.path.join(tempfile.gettempdir(), f"jarvis_fala_{i % 3}.mp3")
+        asyncio.run(edge_tts.Communicate(t, VOZ, rate="+8%").save(arq))
+        return arq
+
     if not pygame.mixer.get_init():
         pygame.mixer.init()
-    pygame.mixer.music.load(arq)
-    pygame.mixer.music.play()
-    while pygame.mixer.music.get_busy():
-        if not falando.is_set():          # alguém mandou parar
-            pygame.mixer.music.stop()
-            break
-        time.sleep(0.05)
-    pygame.mixer.music.unload()
+    with cf.ThreadPoolExecutor(max_workers=1) as ex:
+        prox = ex.submit(gerar, 0, pedacos[0])
+        for i in range(len(pedacos)):
+            arq = prox.result()
+            prox = ex.submit(gerar, i + 1, pedacos[i + 1]) if i + 1 < len(pedacos) else None
+            pygame.mixer.music.load(arq)
+            pygame.mixer.music.play()
+            while pygame.mixer.music.get_busy():
+                if not falando.is_set():          # alguém mandou parar
+                    pygame.mixer.music.stop()
+                    break
+                time.sleep(0.03)
+            pygame.mixer.music.unload()
+            if not falando.is_set():
+                if prox:
+                    prox.cancel()
+                return
 
 
 def _falar_windows(texto):
@@ -805,10 +840,15 @@ def carregar_whisper():
     from faster_whisper import WhisperModel
     try:
         tipo = "float16" if WHISPER_DEVICE == "cuda" else "int8"
-        whisper_model = WhisperModel(WHISPER, device=WHISPER_DEVICE, compute_type=tipo)
+        whisper_model = WhisperModel(WHISPER, device=WHISPER_DEVICE, compute_type=tipo, cpu_threads=_THREADS)
     except Exception as e:
         print(f"  (Whisper na GPU falhou: {e} — usando CPU)")
-        whisper_model = WhisperModel(WHISPER, device="cpu", compute_type="int8")
+        whisper_model = WhisperModel(WHISPER, device="cpu", compute_type="int8", cpu_threads=_THREADS)
+
+
+_THREADS = max(4, (os.cpu_count() or 8) - 2)
+# palavras que ele precisa reconhecer bem (ajuda o Whisper a não trocar por outra coisa)
+_VOCAB = "Jarvis, Aaron, Passa Fome, WhatsApp, Fortnite, FOSHI, bah, tri, guri, manda mensagem pro, abre o."
 
 
 def gravar_enquanto_segura():
@@ -816,26 +856,61 @@ def gravar_enquanto_segura():
     return gravar(lambda: keyboard.is_pressed(TECLA))
 
 
-def gravar(continuar):
-    """Grava do microfone enquanto continuar() for True."""
+def gravar(continuar, parar_no_silencio=False, maximo=60):
+    """Grava do microfone enquanto continuar() for True.
+    parar_no_silencio=True: para sozinho quando você fica ~1,5 s quieto depois de falar."""
     import numpy as np
     import sounddevice as sd
     pedacos = []
+    estado = {"ruido": None, "falou": False, "silencio": 0.0}
 
     def cb(indata, frames, t, status):
         pedacos.append(indata.copy())
+        if parar_no_silencio:
+            rms = float(np.sqrt(np.mean(indata ** 2)))
+            dur = frames / 16000
+            if estado["ruido"] is None:
+                estado["ruido"] = rms
+            limiar = max(0.006, estado["ruido"] * 2.5)
+            if rms > limiar:
+                estado["falou"], estado["silencio"] = True, 0.0
+            else:
+                estado["silencio"] += dur
+                if not estado["falou"]:
+                    estado["ruido"] = estado["ruido"] * 0.9 + rms * 0.1
 
-    with sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=cb):
-        while continuar():
+    inicio = time.time()
+    with sd.InputStream(samplerate=16000, channels=1, dtype="float32", blocksize=800, callback=cb):
+        while continuar() and time.time() - inicio < maximo:
+            if parar_no_silencio and estado["falou"] and estado["silencio"] > 1.5:
+                break
+            if parar_no_silencio and not estado["falou"] and time.time() - inicio > 8:
+                break                       # não falou nada em 8 s
             time.sleep(0.02)
+        time.sleep(0.25)                    # pega o finalzinho da última palavra
     if not pedacos:
         return None
     audio = np.concatenate(pedacos)[:, 0]
     return audio if len(audio) > 16000 * 0.4 else None   # menos de 0,4 s = ignorado
 
 
-def transcrever(audio):
-    segs, _ = whisper_model.transcribe(audio, language="pt", beam_size=1, vad_filter=True)
+def _ajustar_volume(audio):
+    """Microfone baixo: aumenta o volume antes de mandar pro Whisper."""
+    import numpy as np
+    audio = np.asarray(audio, dtype="float32")
+    pico = float(np.max(np.abs(audio))) if len(audio) else 0.0
+    if 0.0005 < pico < 0.5:
+        audio = audio * min(0.9 / pico, 20.0)
+    return audio
+
+
+def transcrever(audio, prompt=_VOCAB):
+    audio = _ajustar_volume(audio)
+    segs, _ = whisper_model.transcribe(
+        audio, language="pt", beam_size=1, condition_on_previous_text=False, without_timestamps=True,
+        initial_prompt=prompt, vad_filter=True,
+        # VAD mais "folgado": não corta pedaço da fala quando você fala baixo ou dá uma pausa
+        vad_parameters={"threshold": 0.3, "min_silence_duration_ms": 1500, "speech_pad_ms": 500})
     return " ".join(s.text for s in segs).strip()
 
 
@@ -1710,8 +1785,8 @@ def _ouvir_frases():
                 continue
             pedacos.append(b)
             duracao += 0.03
-            silencio = silencio + 0.03 if rms < limiar * 0.7 else 0.0
-            if silencio > 0.8 or duracao > 12:
+            silencio = silencio + 0.03 if rms < limiar * 0.6 else 0.0
+            if silencio > 1.4 or duracao > 30:
                 audio = np.concatenate(pedacos)
                 pedacos, falando_agora = [], False
                 if duracao > 0.5:
@@ -1734,28 +1809,14 @@ def ouvir_uma_frase(espera=8):
         finally:
             _esperando_resposta.clear()
     else:
-        # escuta contínua desligada: grava até ficar em silêncio
-        import numpy as np
-        import sounddevice as sd
+        # escuta contínua desligada: grava até você ficar quieto
         evento("status", texto="ouvindo")
         _gravando_manual.set()
         try:
-            dados = sd.rec(int(16000 * espera), samplerate=16000, channels=1, dtype="float32")
-            inicio, ultimo_som = time.time(), None
-            while time.time() - inicio < espera:
-                time.sleep(0.1)
-                n = int((time.time() - inicio) * 16000)
-                trecho = dados[max(0, n - 4800):n, 0]
-                if len(trecho) and float(np.sqrt(np.mean(trecho ** 2))) > 0.015:
-                    ultimo_som = time.time()
-                elif ultimo_som and time.time() - ultimo_som > 1.0:
-                    break
-            sd.stop()
-            fim = int((time.time() - inicio) * 16000)
-            audio = dados[:fim, 0]
+            audio = gravar(lambda: True, parar_no_silencio=True, maximo=max(espera, 20))
         finally:
             _gravando_manual.clear()
-        if ultimo_som is None:
+        if audio is None:
             return None
     evento("status", texto="entendendo")
     t = transcrever(audio)
@@ -1769,9 +1830,7 @@ def _loop_palavra():
         if not ESCUTA_ATIVA or whisper_model is None or trava.locked() or confirmacao["evento"] is not None:
             continue
         try:
-            segs, _ = whisper_model.transcribe(audio, language="pt", beam_size=1, vad_filter=True,
-                                               initial_prompt="Jarvis, manda uma mensagem.")
-            texto = " ".join(s.text for s in segs).strip()
+            texto = transcrever(audio)
         except Exception:
             continue
         m = _PALAVRA.search(texto)
