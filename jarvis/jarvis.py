@@ -4,8 +4,9 @@ JARVIS — assistente de voz que enxerga a sua tela.
 
 - Segure F9 e fale. Solte pra ele responder (em voz).
 - Ou digite a pergunta no terminal e aperte Enter.
-- Toda pergunta vai junto com um print da tela, então dá pra perguntar
+- Quando a pergunta é sobre a tela, ele tira um print e olha:
   "o que é esse erro?", "resume esse texto", "o que eu clico aqui?".
+- Sabe a data e a hora e pesquisa na internet quando precisa.
 - Apertar F9 enquanto ele fala corta a fala.
 
 Roda 100% no seu PC: Whisper (ouvir) + Ollama/Qwen3-VL (ver e pensar).
@@ -32,24 +33,155 @@ TECLA = "f9"                         # segure pra falar
 VOZ = "pt-BR-AntonioNeural"          # ou "pt-BR-FranciscaNeural" (voz feminina)
 WHISPER = "small"                    # "base" = mais rápido, "medium" = entende melhor
 WHISPER_DEVICE = "cpu"               # "cuda" se tiver CUDA/cuDNN instalados
-MANDAR_TELA = True                   # manda print da tela junto com cada pergunta
+TELA = "auto"                        # "auto" = só olha a tela quando a pergunta é sobre ela
+                                     # "sempre" = print em toda pergunta, "nunca" = nunca
 LARGURA_PRINT = 1280                 # print menor = resposta mais rápida
 FALAR = True                         # False = só escreve, não fala
 NOME = "Noname"
 PORTA_APP = 8765                     # porta pro app do celular se conectar
 # =========================================================
 
-SYSTEM = (
-    f"Você é o JARVIS, assistente pessoal do {NOME}. Fale em português do Brasil, "
-    "de forma natural, direta e com um toque de bom humor, como o JARVIS do Homem de Ferro. "
-    "Suas respostas vão ser LIDAS EM VOZ ALTA: não use markdown, listas, asteriscos, emojis "
-    "nem blocos de código; use frases curtas (no máximo 3 ou 4, a não ser que peçam detalhes). "
-    "Junto com cada pergunta você recebe um print da tela atual do PC. Use o print quando a "
-    "pergunta tiver a ver com o que está na tela; se não tiver, ignore o print e não comente sobre ele. "
-    "Se não souber ou não der pra ver direito, diga isso em vez de inventar."
-)
+DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+MESES = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto",
+         "setembro", "outubro", "novembro", "dezembro"]
+
+
+def agora_por_extenso():
+    import datetime
+    a = datetime.datetime.now()
+    return f"{DIAS[a.weekday()]}, {a.day} de {MESES[a.month - 1]} de {a.year}, {a.hour:02d}:{a.minute:02d}"
+
+
+def system_prompt(com_tela):
+    p = (
+        f"Você é o JARVIS, assistente pessoal do {NOME}, como o JARVIS do Homem de Ferro. "
+        "Você é um assistente GERAL: conversa sobre qualquer assunto, responde perguntas, "
+        "dá ideias, ajuda com código, estudos, notícias, contas, planos, o que for. "
+        "Fale em português do Brasil, de forma natural, direta e com um toque de bom humor. "
+        f"Agora é {agora_por_extenso()} (horário do PC do {NOME}, no Brasil). "
+        "Suas respostas podem ser LIDAS EM VOZ ALTA: não use markdown, listas, asteriscos, emojis "
+        "nem blocos de código; use frases curtas (no máximo 3 ou 4, a não ser que peçam detalhes). "
+        "Você tem a ferramenta pesquisar_na_internet: USE-A sempre que a pergunta envolver notícias, "
+        "acontecimentos recentes, preços, clima, resultados de jogos, lançamentos, pessoas, lugares, "
+        "horários de lojas ou qualquer fato que você não tenha certeza ou que possa ter mudado. "
+        "Depois de pesquisar, responda com base nos resultados e diga de onde veio a informação. "
+        "Use ler_pagina se precisar de mais detalhes de um link dos resultados. "
+        "Nunca invente; se não souber e não achar, diga isso."
+    )
+    if com_tela:
+        p += (" Junto com a pergunta vai um print da tela atual do PC. Use-o para responder "
+              "o que tiver a ver com a tela.")
+    else:
+        p += (" Você consegue ver a tela do PC quando a pergunta é sobre ela, mas nesta "
+              "pergunta não há print; não diga que só pode ajudar com a tela.")
+    return p
+
+
+PALAVRAS_TELA = re.compile(
+    r"\b(tela|telas|screen|print|monitor|janela|aba|abas|abert[oa]s?|vendo|olha|olhe|isso|isto|"
+    r"esse|essa|este|esta|aqui|erro|erros|c[oó]digo|p[aá]gina|site|bot[aã]o|clico|clicar|clique|"
+    r"aparece|apareceu|mostrando|resume|resuma|resumir)\b", re.IGNORECASE)
+
+
+def precisa_tela(pergunta, tela):
+    """tela: True/None = automático, 'sempre', 'nunca' ou False."""
+    modo = TELA if tela in (None, True) else tela
+    if modo is False or modo == "nunca":
+        return False
+    if modo == "sempre":
+        return True
+    return bool(PALAVRAS_TELA.search(pergunta))
+
+
+# ---------------------------- INTERNET ----------------------------
+FERRAMENTAS = [
+    {"type": "function", "function": {
+        "name": "pesquisar_na_internet",
+        "description": "Pesquisa na internet (DuckDuckGo) e devolve os principais resultados com "
+                       "título, link e resumo. Use para qualquer informação atual ou que você não sabe.",
+        "parameters": {"type": "object", "properties": {
+            "consulta": {"type": "string", "description": "O que pesquisar, de forma curta e específica"}},
+            "required": ["consulta"]}}},
+    {"type": "function", "function": {
+        "name": "ler_pagina",
+        "description": "Abre um link e devolve o texto principal da página (resumido).",
+        "parameters": {"type": "object", "properties": {
+            "url": {"type": "string", "description": "Endereço completo da página (http...)"}},
+            "required": ["url"]}}},
+]
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36"
+
+
+def _baixar(url, timeout=12):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Language": "pt-BR,pt;q=0.9"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _limpar_html(h):
+    import html as _html
+    return re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", " ", h))).strip()
+
+
+def pesquisar_na_internet(consulta, max_res=5):
+    import urllib.parse
+    q = urllib.parse.quote(consulta[:200])
+    try:
+        pagina = _baixar(f"https://html.duckduckgo.com/html/?q={q}&kl=br-pt")
+    except Exception as e:
+        return f"A pesquisa falhou: {e}"
+    titulos = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', pagina, re.S)
+    resumos = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', pagina, re.S)
+    saida = []
+    for i, (link, titulo) in enumerate(titulos[:max_res]):
+        m = re.search(r"uddg=([^&]+)", link)
+        if m:
+            link = urllib.parse.unquote(m.group(1))
+        resumo = _limpar_html(resumos[i]) if i < len(resumos) else ""
+        saida.append(f"{i + 1}. {_limpar_html(titulo)} — {link}\n   {resumo}")
+    return "\n".join(saida) if saida else "Nenhum resultado encontrado."
+
+
+def ler_pagina(url, max_chars=3500):
+    if not url.startswith("http"):
+        return "Link inválido."
+    try:
+        h = _baixar(url, timeout=15)
+    except Exception as e:
+        return f"Não consegui abrir a página: {e}"
+    h = re.sub(r"(?is)<(script|style|noscript|header|footer|nav|svg)[^>]*>.*?</\1>", " ", h)
+    return _limpar_html(h)[:max_chars]
+
+
+def executar_ferramenta(nome, args):
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            args = {}
+    if nome == "pesquisar_na_internet":
+        c = str(args.get("consulta", "")).strip()
+        evento("status", texto=f"pesquisando: {c[:40]}")
+        print(f"\n  🔎 pesquisando: {c}")
+        return pesquisar_na_internet(c)
+    if nome == "ler_pagina":
+        u = str(args.get("url", "")).strip()
+        evento("status", texto="lendo página...")
+        print(f"\n  📄 lendo: {u}")
+        return ler_pagina(u)
+    return "Ferramenta desconhecida."
 
 trava = threading.Lock()
+
+
+def _nada(*a, **k):
+    pass
+
+
+# A janela (jarvis_janela.py) troca isso por uma função que atualiza a tela.
+# Tipos: inicio, token(texto), fim(texto), usuario(texto, origem), status(texto), erro(texto)
+evento = _nada
 historico = []
 falando = threading.Event()
 whisper_model = None
@@ -79,40 +211,90 @@ def limpar(texto):
     return texto.strip()
 
 
-def perguntar_ia(pergunta, tela=None):
-    msg = {"role": "user", "content": pergunta}
-    if MANDAR_TELA if tela is None else tela:
-        try:
-            msg["images"] = [print_da_tela()]
-        except Exception as e:
-            print(f"  (não consegui tirar print: {e})")
+_sem_ferramentas = False   # vira True se o modelo não aceitar ferramentas
 
-    mensagens = [{"role": "system", "content": SYSTEM}] + historico[-8:] + [msg]
-    body = json.dumps({
+
+def _chamar_ollama(mensagens, usar_ferramentas):
+    """Faz uma chamada com streaming. Devolve (texto, tool_calls)."""
+    corpo = {
         "model": MODELO,
         "messages": mensagens,
         "stream": True,
         "keep_alive": "30m",
         "options": {"num_ctx": 8192, "temperature": 0.6},
-    }).encode()
-    req = urllib.request.Request(f"{OLLAMA}/api/chat", data=body,
+    }
+    if usar_ferramentas:
+        corpo["tools"] = FERRAMENTAS
+    req = urllib.request.Request(f"{OLLAMA}/api/chat", data=json.dumps(corpo).encode(),
                                  headers={"Content-Type": "application/json"})
-    resposta = ""
-    print("JARVIS: ", end="", flush=True)
-    with urllib.request.urlopen(req, timeout=300) as r:
+    texto, chamadas = "", []
+    try:
+        r = urllib.request.urlopen(req, timeout=300)
+    except urllib.error.HTTPError as e:
+        detalhe = e.read().decode("utf-8", "replace")
+        raise RuntimeError(f"Ollama HTTP {e.code}: {detalhe[:300]}")
+    with r:
         for linha in r:
             if not linha.strip():
                 continue
             parte = json.loads(linha)
             if "error" in parte:
                 raise RuntimeError(parte["error"])
-            pedaco = parte.get("message", {}).get("content", "")
-            resposta += pedaco
-            print(pedaco, end="", flush=True)
+            msg = parte.get("message", {})
+            if msg.get("tool_calls"):
+                chamadas.extend(msg["tool_calls"])
+            pedaco = msg.get("content", "")
+            if pedaco:
+                texto += pedaco
+                evento("token", texto=pedaco)
+                print(pedaco, end="", flush=True)
             if parte.get("done"):
                 break
+    return texto, chamadas
+
+
+def perguntar_ia(pergunta, tela=None):
+    global _sem_ferramentas
+    com_tela = precisa_tela(pergunta, tela)
+    msg = {"role": "user", "content": pergunta}
+    if com_tela:
+        try:
+            evento("status", texto="olhando a tela...")
+            msg["images"] = [print_da_tela()]
+        except Exception as e:
+            com_tela = False
+            print(f"  (não consegui tirar print: {e})")
+
+    mensagens = [{"role": "system", "content": system_prompt(com_tela)}] + historico[-8:] + [msg]
+    evento("inicio")
+    evento("status", texto="pensando...")
+    print("JARVIS: ", end="", flush=True)
+
+    resposta = ""
+    for _rodada in range(4):
+        usar = not _sem_ferramentas and _rodada < 3
+        try:
+            texto, chamadas = _chamar_ollama(mensagens, usar)
+        except RuntimeError as e:
+            if usar and "tool" in str(e).lower():
+                _sem_ferramentas = True          # modelo sem suporte a ferramentas
+                print("  (esse modelo não aceita ferramentas; seguindo sem pesquisa)")
+                texto, chamadas = _chamar_ollama(mensagens, False)
+            else:
+                raise
+        resposta += texto
+        if not chamadas:
+            break
+        mensagens.append({"role": "assistant", "content": texto, "tool_calls": chamadas})
+        for c in chamadas:
+            f = c.get("function", {})
+            resultado = executar_ferramenta(f.get("name", ""), f.get("arguments", {}))
+            mensagens.append({"role": "tool", "content": resultado, "tool_name": f.get("name", "")})
+        evento("status", texto="pensando...")
+
     print("\n")
     resposta = limpar(resposta)
+    evento("fim", texto=resposta)
     # guarda só o texto no histórico (sem as imagens, pra não pesar)
     historico.append({"role": "user", "content": pergunta})
     historico.append({"role": "assistant", "content": resposta})
@@ -124,6 +306,7 @@ def falar(texto):
     if not FALAR or not texto:
         return
     falando.set()
+    evento("status", texto="falando")
     try:
         try:
             _falar_edge(texto)
@@ -132,6 +315,7 @@ def falar(texto):
             _falar_windows(texto)
     finally:
         falando.clear()
+        evento("status", texto="pronto")
 
 
 def _falar_edge(texto):
@@ -180,6 +364,11 @@ def carregar_whisper():
 
 def gravar_enquanto_segura():
     import keyboard
+    return gravar(lambda: keyboard.is_pressed(TECLA))
+
+
+def gravar(continuar):
+    """Grava do microfone enquanto continuar() for True."""
     import numpy as np
     import sounddevice as sd
     pedacos = []
@@ -188,7 +377,7 @@ def gravar_enquanto_segura():
         pedacos.append(indata.copy())
 
     with sd.InputStream(samplerate=16000, channels=1, dtype="float32", callback=cb):
-        while keyboard.is_pressed(TECLA):
+        while continuar():
             time.sleep(0.02)
     if not pedacos:
         return None
@@ -271,7 +460,8 @@ def iniciar_servidor(chave):
                 return self._json(503, {"erro": "ocupado respondendo outra coisa"})
             try:
                 print(f"\nVocê (celular): {texto}")
-                resposta = perguntar_ia(texto, tela=bool(dados.get("tela", True)))
+                evento("usuario", texto=texto, origem="celular")
+                resposta = perguntar_ia(texto, tela=None if dados.get("tela", True) else "nunca")
                 if dados.get("falar_no_pc"):
                     threading.Thread(target=falar, args=(resposta,), daemon=True).start()
                 self._json(200, {"resposta": resposta})
@@ -297,10 +487,14 @@ def atender(pergunta):
         falar(resposta)
     except urllib.error.URLError as e:
         print(f"\n❌ Não achei o Ollama ({e}). Ele está aberto? Rode: ollama serve")
+        evento("erro", texto=f"Não achei o Ollama. Ele está aberto? ({e})")
     except Exception as e:
         print(f"\n❌ Erro: {e}")
+        evento("erro", texto=str(e))
     finally:
         trava.release()
+        if not falando.is_set():
+            evento("status", texto="pronto")
 
 
 def ouvir_tecla():
@@ -315,16 +509,25 @@ def ouvir_tecla():
         if trava.locked():
             continue
         print("\n🎙️  ouvindo... (solte a tecla quando terminar)")
+        evento("status", texto="ouvindo")
         audio = gravar_enquanto_segura()
-        if audio is None:
-            print("  (muito curto, segura a tecla enquanto fala)")
-            continue
-        texto = transcrever(audio)
-        if not texto:
-            print("  (não entendi nada)")
-            continue
-        print(f"Você (voz): {texto}")
-        threading.Thread(target=atender, args=(texto,), daemon=True).start()
+        processar_audio(audio)
+
+
+def processar_audio(audio):
+    if audio is None:
+        print("  (muito curto, segura a tecla enquanto fala)")
+        evento("status", texto="pronto")
+        return
+    evento("status", texto="entendendo")
+    texto = transcrever(audio)
+    if not texto:
+        print("  (não entendi nada)")
+        evento("status", texto="pronto")
+        return
+    print(f"Você (voz): {texto}")
+    evento("usuario", texto=texto, origem="voz")
+    threading.Thread(target=atender, args=(texto,), daemon=True).start()
 
 
 def checar_ollama():
