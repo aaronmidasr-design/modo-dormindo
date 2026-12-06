@@ -217,7 +217,7 @@ class EnvioWhats(private val a: Activity, private val escuro: Boolean) {
                 return m2.groupValues[2].trim() to txt
             }
             val resto = m.groupValues[1].trim()
-            val sep = Regex("\\s*[:\\-–]\\s+|\\s+(?:dizendo|falando|que)\\s+", RegexOption.IGNORE_CASE).find(resto)
+            val sep = Regex("\\s*[:\\-–]\\s+|\\s+(?:dizendo|falando|perguntando|pedindo|avisando|escrevendo|escrito|com a mensagem|com o texto|a mensagem|que)\\s+", RegexOption.IGNORE_CASE).find(resto)
             return if (sep != null) {
                 val txt = resto.substring(sep.range.last + 1).trim()
                     .replace(Regex("^que\\s+", RegexOption.IGNORE_CASE), "")

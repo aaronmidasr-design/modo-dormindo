@@ -1291,7 +1291,8 @@ def _entender_envio(frase):
             return None
         return m2.group(2).strip(), m2.group(1).strip()
     resto = m.group(1).strip()
-    sep = re.search(r"\s*[:\-–]\s+|,?\s+(?:dizendo|falando|que)\s+", resto, re.I)
+    sep = re.search(r"\s*[:\-–]\s+|,?\s+(?:dizendo|falando|perguntando|pedindo|avisando|escrevendo|escrito|"
+                    r"com a mensagem|com o texto|a mensagem|que)\s+", resto, re.I)
     if sep:
         txt = re.sub(r"^que\s+", "", resto[sep.end():].strip(), flags=re.I)
         return resto[:sep.start()].strip(), (txt or None)
