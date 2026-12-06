@@ -193,6 +193,8 @@ PASTA_CONVERSAS = os.path.join(_BASE, "conversas")
 PROJETOS_ARQ = os.path.join(_BASE, "projetos.json")
 CONVERSA_ANTIGA = os.path.join(_BASE, "conversa.json")   # formato da versão anterior
 
+falando = threading.Event()   # True enquanto o Jarvis está falando
+whisper_model = None          # modelo de reconhecimento de voz (carregado depois)
 conversas = {}          # id -> conversa
 projetos = []
 _trava_dados = threading.RLock()
