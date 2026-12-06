@@ -621,6 +621,14 @@ class Janela:
         self.ent.bind("<FocusOut>", lambda e: self._placeholder(True))
         self.ent.bind("<Return>", self._enter)
         self.ent.bind("<KeyRelease>", lambda e: self._altura_texto())
+        # copiar / colar (funciona com Caps Lock e em qualquer teclado) + menu do botão direito
+        for k in ("<Control-v>", "<Control-V>", "<Shift-Insert>"):
+            self.ent.bind(k, self._colar)
+        for k in ("<Control-a>", "<Control-A>"):
+            self.ent.bind(k, lambda e: (self.ent.tag_add("sel", "1.0", "end-1c"), "break")[1])
+        self.ent.bind("<Control-C>", lambda e: (self.ent.event_generate("<<Copy>>"), "break")[1])
+        self.ent.bind("<Control-X>", lambda e: (self.ent.event_generate("<<Cut>>"), "break")[1])
+        self.ent.bind("<Button-3>", self._menu_escrever)
 
         linha = tk.Frame(d, bg=T["painel"])
         linha.pack(fill="x", pady=(8, 0))
@@ -669,6 +677,52 @@ class Janela:
         self._pintar_chip(self.chip_escuta, "👂  Ouvindo “Jarvis”" if J.ESCUTA_ATIVA else "👂  “Jarvis” desligado",
                           J.ESCUTA_ATIVA)
 
+    def _colar(self, _e=None):
+        try:
+            txt = self.root.clipboard_get()
+        except tk.TclError:
+            return "break"
+        self._placeholder(False)
+        try:
+            self.ent.delete("sel.first", "sel.last")
+        except tk.TclError:
+            pass
+        self.ent.insert("insert", txt)
+        self.ent.see("insert")
+        self._altura_texto()
+        return "break"
+
+    def _menu(self, itens, e):
+        T = self.T
+        m = tk.Menu(self.root, tearoff=0, bg=T["painel"], fg=T["texto"], activebackground=T["bolha"],
+                    activeforeground=T["texto"], bd=0, font=self.f_peq)
+        for rot, cmd in itens:
+            m.add_command(label=rot, command=cmd)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _menu_escrever(self, e):
+        self.ent.focus_set()
+        self._placeholder(False)
+        self._menu([("Recortar", lambda: self.ent.event_generate("<<Cut>>")),
+                    ("Copiar", lambda: self.ent.event_generate("<<Copy>>")),
+                    ("Colar", self._colar),
+                    ("Selecionar tudo", lambda: self.ent.tag_add("sel", "1.0", "end-1c"))], e)
+        return "break"
+
+    def _copiar(self, texto, aviso=None):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(texto)
+        self._status("copiado ✓")
+        if aviso is not None:
+            try:
+                aviso.configure(text="✓ Copiado")
+                self.root.after(1500, lambda: aviso.winfo_exists() and aviso.configure(text="⧉ Copiar"))
+            except tk.TclError:
+                pass
+
     def _placeholder(self, mostrar):
         T = self.T
         if self.ent is None:
@@ -716,6 +770,8 @@ class Janela:
             lbl = tk.Label(b.dentro, text=texto, font=self.f_txt, fg=T["texto"], bg=T["bolha"],
                            justify="left", wraplength=int(larg * 0.72))
             lbl.pack()
+            lbl.bind("<Button-3>", lambda e, l=lbl: self._menu([("Copiar mensagem", lambda: self._copiar(l.cget("text"))),
+                                                                ("Editar e mandar de novo", lambda: self._reusar(l.cget("text")))], e))
             self.rotulos.append((lbl, 0.72))
             return lbl
         if quem == "erro":
@@ -728,11 +784,28 @@ class Janela:
         linha.pack(fill="x", pady=(16, 2))
         if self.logo_avatar:
             tk.Label(linha, image=self.logo_avatar, bg=T["bg"]).pack(side="left", anchor="n", pady=2)
-        lbl = tk.Label(linha, text=texto, font=self.f_txt, fg=T["texto"], bg=T["bg"],
+        corpo = tk.Frame(linha, bg=T["bg"])
+        corpo.pack(side="left", fill="x", padx=(12, 0))
+        lbl = tk.Label(corpo, text=texto, font=self.f_txt, fg=T["texto"], bg=T["bg"],
                        justify="left", anchor="w", wraplength=int(larg * 0.92))
-        lbl.pack(side="left", fill="x", padx=(12, 0))
+        lbl.pack(anchor="w")
+        cp = tk.Label(corpo, text="⧉ Copiar", font=self.f_peq, fg=T["fraco"], bg=T["bg"], cursor="hand2")
+        cp.pack(anchor="w", pady=(4, 0))
+        cp.bind("<Button-1>", lambda e, l=lbl, c=cp: self._copiar(l.cget("text"), c))
+        cp.bind("<Enter>", lambda e, c=cp: c.configure(fg=T["texto"]))
+        cp.bind("<Leave>", lambda e, c=cp: c.configure(fg=T["fraco"]))
+        lbl.bind("<Button-3>", lambda e, l=lbl: self._menu([("Copiar mensagem", lambda: self._copiar(l.cget("text")))], e))
         self.rotulos.append((lbl, 0.92))
         return lbl
+
+    def _reusar(self, texto):
+        if self.ent is None:
+            return
+        self._placeholder(False)
+        self.ent.delete("1.0", "end")
+        self.ent.insert("1.0", texto)
+        self.ent.focus_set()
+        self._altura_texto()
 
     def _tem_dialogo(self):
         return any(isinstance(w, tk.Toplevel) for w in self.root.winfo_children())
