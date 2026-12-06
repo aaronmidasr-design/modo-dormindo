@@ -1145,25 +1145,46 @@ class Janela:
                          lambda v=v: (J.mudar_whats_config({"desde": v}), self._remontar_mantendo_rolagem()),
                          fundo=T["painel"]).pack(side="left", padx=(0, 6))
 
-        tk.Label(d, text="Contatos que ele SEMPRE lê em voz alta (nome como está no WhatsApp ou número, "
-                         "separados por vírgula)", font=self.f_peq, fg=T["fraco"], bg=T["painel"], anchor="w",
-                 justify="left", wraplength=self._largura_coluna() - 40).pack(fill="x", pady=(14, 4))
-        cx = Redondo(d, T["painel"], T["bg"], raio=10, pad=(10, 6), borda=T["borda"], modo="fill")
-        cx.pack(fill="x")
-        campo = tk.Text(cx.dentro, height=2, wrap="word", bd=0, bg=T["bg"], fg=T["texto"], insertbackground=T["texto"],
-                        font=self.f_txt, highlightthickness=0)
-        campo.pack(fill="x")
-        campo.insert("1.0", cfg["sempre"])
-        linha = tk.Frame(d, bg=T["painel"])
-        linha.pack(fill="x", pady=(8, 0))
-        salvo = tk.Label(linha, text="", font=self.f_peq, fg=T["ok"], bg=T["painel"])
-        salvo.pack(side="right", padx=8)
-
-        def salvar():
-            J.mudar_whats_config({"sempre": ", ".join(p.strip() for p in re.split(r"[,\n]", campo.get("1.0", "end"))
-                                                      if p.strip())})
-            salvo.configure(text="salvo ✓")
-        self._botao_texto(linha, "Salvar contatos", salvar, cheio=True).pack(side="right")
+        tk.Label(d, text="Contatos que ele SEMPRE lê em voz alta (mesmo mensagem boba)", font=self.f_peq,
+                 fg=T["fraco"], bg=T["painel"], anchor="w").pack(fill="x", pady=(14, 6))
+        sempre = [x.strip() for x in cfg.get("sempre", "").split(",") if x.strip()]
+        salvos = J.contatos_whats()
+        grade = tk.Frame(d, bg=T["painel"])
+        grade.pack(fill="x")
+        colunas = 3 if self._largura_coluna() > 620 else 2
+        for i in range(colunas):
+            grade.columnconfigure(i, weight=1, uniform="sp")
+        cores = ["#D97757", "#6A9BCC", "#8DB86B", "#C78BD6", "#E0B860", "#5FB3B3"]
+        for i, nome in enumerate(sempre + [None]):
+            r, c = divmod(i, colunas)
+            if nome is None:
+                card = Redondo(grade, T["painel"], T["painel"], raio=12, pad=(10, 10), borda=T["borda"], modo="fill")
+                card.grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
+                lb = tk.Label(card.dentro, text="＋  Adicionar", font=self.f_peq, fg=T["fraco"], bg=T["painel"],
+                              cursor="hand2", pady=6)
+                lb.pack(fill="both", expand=True)
+                for w in (card, card.dentro, lb):
+                    w.bind("<Button-1>", lambda e: self._adicionar_sempre())
+                continue
+            card = Redondo(grade, T["painel"], T["bg"], raio=12, pad=(10, 8), borda=T["borda"], modo="fill")
+            card.grid(row=r, column=c, sticky="nsew", padx=3, pady=3)
+            linha_c = tk.Frame(card.dentro, bg=T["bg"])
+            linha_c.pack(fill="x")
+            cor = cores[sum(map(ord, nome)) % len(cores)]
+            av = tk.Canvas(linha_c, width=26, height=26, bg=T["bg"], highlightthickness=0)
+            av.create_oval(1, 1, 25, 25, fill=cor, outline=cor)
+            av.create_text(13, 13, text=(nome[:1] or "?").upper(), fill="#FFFFFF", font=self.f_peq)
+            av.pack(side="left")
+            x = tk.Label(linha_c, text="✕", font=self.f_peq, fg=T["fraco"], bg=T["bg"], cursor="hand2")
+            x.pack(side="right")
+            x.bind("<Button-1>", lambda e, n=nome: self._alternar_sempre(n, True))
+            num = next((n for k, n in salvos.items() if J._norm_nome(k) == J._norm_nome(nome)), "")
+            txt = tk.Frame(linha_c, bg=T["bg"])
+            txt.pack(side="left", padx=6, fill="x", expand=True)
+            tk.Label(txt, text=nome, font=self.f_peq, fg=T["texto"], bg=T["bg"], anchor="w").pack(fill="x")
+            if num:
+                tk.Label(txt, text=self._formatar_numero(num), font=self.f_peq, fg=T["fraco"], bg=T["bg"],
+                         anchor="w").pack(fill="x")
         tk.Label(d, text="🔊 A leitura em voz alta é sempre aqui no PC; com o PC desligado o celular não lê nada.\n"
                          "🚫 Grupos são sempre ignorados: ele não lê nem responde.",
                  font=self.f_peq, fg=T["fraco"], bg=T["painel"], anchor="w", justify="left").pack(fill="x", pady=(12, 0))
@@ -1277,6 +1298,16 @@ class Janela:
             atuais.append(nome)
         J.mudar_whats_config({"sempre": ", ".join(atuais)})
         self._remontar_mantendo_rolagem()
+
+    def _adicionar_sempre(self):
+        nome = self._dialogo("Sempre ler em voz alta",
+                             campos=[("n", "Nome como aparece no WhatsApp (ou o número)", "", False)], ok="Adicionar")
+        if nome and nome["n"].strip():
+            atuais = [x.strip() for x in J.whats_config().get("sempre", "").split(",") if x.strip()]
+            if J._norm_nome(nome["n"]) not in {J._norm_nome(a) for a in atuais}:
+                atuais.append(nome["n"].strip())
+                J.mudar_whats_config({"sempre": ", ".join(atuais)})
+            self._remontar_mantendo_rolagem()
 
     def _apagar_contato(self, nome):
         if self._dialogo(f"Apagar {nome}?", confirmar="Ele sai da lista de contatos do Jarvis."):
