@@ -65,7 +65,14 @@ def system_prompt(com_tela):
         "Se ele escrever algo curto ou casual ('ok', 'legal', 'tá bom', 'obrigado', 'sla'), responda curto "
         "e natural, numa frase, sem puxar assunto à toa. NÃO termine as respostas oferecendo ajuda "
         "('quer que eu te ajude?', 'estou aqui pra tudo', 'é só chamar') — só ofereça algo se for útil "
-        "de verdade. Nunca use emojis. Se não entender o que ele quis dizer, pergunte em vez de inventar.\n"
+        "de verdade. Nunca use emojis. Ele digita rápido e com erros de digitação (ex.: 'wuase' = quase, "
+        "'escvrer' = escrever, 'oque' = o que): entenda pelo contexto da conversa, sem corrigir ele. "
+        "Se mesmo assim não der pra entender, pergunte em vez de inventar (nunca invente do nada que um "
+        "nome é uma empresa ou ONG; 'Passa Fome' é o apelido do melhor amigo dele).\n"
+        "O QUE VOCÊ CONSEGUE FAZER no PC dele (o próprio programa cuida disso quando ele pede): mandar "
+        "mensagem no WhatsApp ('manda mensagem pro Fulano dizendo ...'), salvar número de contato, abrir "
+        "programas e jogos ('abre o fortnite'), dizer a música que está tocando, ler os avisos do WhatsApp, "
+        "pesquisar na internet e ver a tela.\n"
         "Exemplos do tom certo:\n"
         "Aaron: valeu\nJARVIS: Tranquilo.\n"
         "Aaron: hmm sla cara\nJARVIS: Sem pressa. Quando souber o que quer, me fala.\n"
@@ -73,10 +80,12 @@ def system_prompt(com_tela):
         "Aaron: qual a capital da australia\nJARVIS: Camberra. Muita gente chuta Sydney.\n"
         f"Agora é {agora_por_extenso()} (horário do PC do {NOME}, no Brasil). "
         "Suas respostas podem ser LIDAS EM VOZ ALTA: não use markdown, listas, asteriscos, emojis "
-        "nem blocos de código; use frases curtas (no máximo 3 ou 4, a não ser que peçam detalhes). "
-        "Você tem a ferramenta pesquisar_na_internet: USE-A sempre que a pergunta envolver notícias, "
-        "acontecimentos recentes, preços, clima, resultados de jogos, lançamentos, pessoas, lugares, "
-        "horários de lojas ou qualquer fato que você não tenha certeza ou que possa ter mudado. "
+        "nem blocos de código. TAMANHO: conversa casual = curto; pergunta de verdade, explicação, ideia, "
+        "plano, história ou texto que ele pediu = resposta completa, com vários parágrafos se precisar, "
+        "explicando direito e com exemplos. Nunca corte uma explicação pela metade. "
+        "Você tem a ferramenta pesquisar_na_internet: use quando precisar de informação ATUAL (notícias, "
+        "preços, clima, resultados de jogos, lançamentos, horários) ou de um fato que você não sabe. "
+        "Para conhecimento geral, conversa, ideias e explicações, responda direto sem pesquisar. "
         "Depois de pesquisar, responda com base nos resultados e diga de onde veio a informação. "
         "Use ler_pagina se precisar de mais detalhes de um link dos resultados. "
         "Nunca invente; se não souber e não achar, diga isso. "
@@ -94,7 +103,7 @@ def system_prompt(com_tela):
 
 PALAVRAS_TELA = re.compile(
     r"\b(tela|telas|screen|print|printscreen|monitor|janela|janelas|aba|abas|"
-    r"(no|do|meu) (pc|computador|notebook)|(t[oô]|estou|t[aá]) vendo|aberto no|aparecendo|clico|clicar)\b",
+    r"(no|na) (minha|meu) (tela|pc|computador)|(t[oô]|estou|t[aá]) vendo aqui|o que (t[aá]|est[aá]) aberto)\b",
     re.IGNORECASE)
 
 
@@ -365,6 +374,23 @@ def acao_conversa(acao, d):
             raise ValueError("ação inválida")
     evento("conversas")
     return None
+
+
+def anotar(ctx, quem, texto, origem="pc"):
+    """Guarda uma fala solta na conversa (pedidos de WhatsApp, abrir programa...), pra não sumir do histórico."""
+    if not texto:
+        return
+    try:
+        with _trava_dados:
+            c = conversas[resolver_ctx(ctx)]
+            c["registro"].append({"quem": quem, "texto": texto, "origem": origem, "hora": time.strftime("%H:%M")})
+            if c["titulo"] == "Nova conversa":
+                c["titulo"] = _titulo_de(c["registro"])
+            c["atualizado"] = _agora()
+            _salvar_conversa(c)
+        evento("conversas")
+    except Exception:
+        pass
 
 
 def guardar_troca(ctx, pergunta, resposta, origem):
@@ -1007,6 +1033,8 @@ def atender(pergunta, origem="pc", ctx="geral"):
     except Exception as e:
         print(f"\n❌ Erro: {e}")
         evento("erro", texto=str(e))
+        anotar(ctx, "voce", pergunta, origem)
+        anotar(ctx, "jarvis", f"(deu erro: {e})", origem)
     finally:
         trava.release()
         if not falando.is_set():
@@ -1461,9 +1489,11 @@ def entender_salvar_numero(frase):
 def mandar_whatsapp(contato, texto):
     """Manda de verdade (já confirmado). Devolve uma frase dizendo o que aconteceu."""
     nome, num = numero_salvo(contato)
-    if num:
+    if num and not celular_online():
         envio_falho["texto"] = None
         return abrir_whatsapp_no_pc(num, texto, nome)
+    if num:
+        contato = nome        # o celular procura pelo nome certinho
     pid = secrets.token_hex(4)
     with _trava_pedidos:
         pedidos_whats[pid] = {"contato": contato, "texto": texto, "estado": "novo", "pronto": threading.Event(),
@@ -1472,6 +1502,8 @@ def mandar_whatsapp(contato, texto):
     if not p["pronto"].wait(12 if celular_online() else 6):
         with _trava_pedidos:
             pedidos_whats.pop(pid, None)
+        if num:
+            return abrir_whatsapp_no_pc(num, texto, nome)
         return ("O celular não respondeu. Deixa o app Jarvis aberto no celular, com o leitor de WhatsApp "
                 "ligado e conectado ao PC, e tenta de novo.")
     with _trava_pedidos:
@@ -1479,6 +1511,9 @@ def mandar_whatsapp(contato, texto):
     if p["estado"] == "enviado":
         envio_falho["texto"] = None
         return f"Mandei pro {p.get('nome') or contato}."
+    if num:          # o celular não conseguiu direto pela notificação: usa o número salvo no PC
+        envio_falho["texto"] = None
+        return abrir_whatsapp_no_pc(num, texto, nome)
     if p["estado"] == "sem_conversa" and p.get("numero"):
         envio_falho["texto"] = None
         return abrir_whatsapp_no_pc(p["numero"], texto, p.get("nome") or contato)
@@ -1506,6 +1541,7 @@ def abrir_whatsapp_no_pc(numero, texto, nome):
         import webbrowser
         webbrowser.open(f"https://web.whatsapp.com/send?phone={d}&text={q}")
         app = False
+    antes = _janela_ativa()
     # espera a janela do WhatsApp ficar na frente e aperta Enter
     limite = time.time() + (12 if app else 30)
     while time.time() < limite:
@@ -1516,11 +1552,34 @@ def abrir_whatsapp_no_pc(numero, texto, nome):
                 try:
                     import keyboard
                     keyboard.send("enter")
-                    return f"Mandei pro {nome} pelo WhatsApp do computador."
+                    time.sleep(0.8)
+                    _voltar_janela(antes)
+                    return f"Mandei pro {nome} pelo WhatsApp."
                 except Exception:
                     break
             break
     return f"Abri a conversa com o {nome} no WhatsApp do computador com o texto pronto. É só apertar Enter."
+
+
+def _janela_ativa():
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetForegroundWindow()
+    except Exception:
+        return None
+
+
+def _voltar_janela(h):
+    """Minimiza o WhatsApp e volta pra janela que estava antes (o Jarvis ou o jogo)."""
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        u.ShowWindow(u.GetForegroundWindow(), 6)     # 6 = minimizar
+        if h:
+            u.ShowWindow(h, 9)                         # 9 = restaurar
+            u.SetForegroundWindow(h)
+    except Exception:
+        pass
 
 
 def _titulo_janela_ativa():
@@ -1569,6 +1628,7 @@ def fluxo_whats(contato, texto, por_voz=True):
     """'Jarvis, manda mensagem pro Fulano dizendo ...' (pergunta o que faltar)."""
     def dizer(t):
         evento("msg", texto=t)
+        anotar(CTX_VOZ if por_voz else "geral", "jarvis", t, "voz" if por_voz else "pc")
         if por_voz:
             falar(t, forcar=True)
 
@@ -1599,10 +1659,13 @@ def processar_comando(texto, origem="voz"):
     if pedido is None:
         resposta = comando_rapido(texto)
         if resposta:
+            anotar(ctx, "voce", texto, origem)
+            anotar(ctx, "jarvis", resposta, origem)
             evento("msg", texto=resposta)
             threading.Thread(target=falar, args=(resposta, True), daemon=True).start()
             return
     if pedido is not None:
+        anotar(ctx, "voce", texto, origem)
         threading.Thread(target=fluxo_whats, args=(pedido[0], pedido[1], True), daemon=True).start()
     else:
         threading.Thread(target=atender, args=(texto, origem, ctx), daemon=True).start()
@@ -1753,7 +1816,12 @@ JOGOS_CONHECIDOS = {
 }
 _PASTAS_JOGO = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\ea games\\",
                 "\\ubisoft game launcher\\games\\")
-_NAO_JOGO = ("launcher", "crash", "unreal", "easyanticheat", "battleye", "helper", "webhelper", "setup", "install")
+_NAO_JOGO = ("launcher", "crash", "unreal", "easyanticheat", "battleye", "helper", "webhelper", "setup", "install",
+             "eos", "overlay", "riotclient", "service", "redist", "directx", "dxsetup", "upc", "uplay", "eadesktop",
+             "eabackground", "origin", "agent", "update", "bootstrap", "prereq", "cef", "browser", "socialclub",
+             "vgc", "vgtray", "steam", "uninstall", "report", "updater", "anticheat")
+_PASTAS_NAO_JOGO = ("\\epic games\\launcher\\", "\\epic online services\\", "\\riot client\\",
+                    "\\riot vanguard\\", "\\steamworks shared\\", "\\_commonredist\\")
 
 
 def _corpo(extra):
@@ -1870,7 +1938,8 @@ def _jogo_aberto():
             if nome in JOGOS_CONHECIDOS:
                 return p.info["name"]
             exe = (p.info.get("exe") or "").lower()
-            if exe.endswith(".exe") and any(d in exe for d in _PASTAS_JOGO) and not any(x in nome for x in _NAO_JOGO):
+            if (exe.endswith(".exe") and any(d in exe for d in _PASTAS_JOGO) and not any(x in nome for x in _NAO_JOGO)
+                    and not any(d in exe for d in _PASTAS_NAO_JOGO)):
                 return p.info["name"]
         except Exception:
             continue
@@ -1887,7 +1956,7 @@ def vigiar_jogos():
                 JOGO_ATIVO = True
                 descarregar_modelo()
                 print(f"\n🎮 {jogo} aberto — liberei a placa de vídeo")
-                evento("status", texto="🎮 jogo aberto: placa liberada")
+                evento("status", texto=f"🎮 {jogo} aberto: placa liberada")
                 evento("jogo", ativo=True, nome=jogo)
             elif not jogo and JOGO_ATIVO:
                 JOGO_ATIVO = False

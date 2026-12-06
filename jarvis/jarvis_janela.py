@@ -1631,15 +1631,19 @@ class Janela:
         J.parar_fala()
         self._desenhar("voce", texto)
         self._no_fim()
+        ctx = self.view[1]
         pedido = J.entender_envio(texto)
         if pedido is not None:
-            self._whats_digitado(*pedido)
+            J.anotar(ctx, "voce", texto)
+            self._whats_digitado(*pedido, ctx=ctx)
             return
         if (J._MUSICA.search(texto) or J._ABRIR.match(texto) or J._DESCANSA.match(texto)
                 or J._SALVA_NUM.match(texto.strip().rstrip(".!"))):
             def rapido():
                 r = J.comando_rapido(texto)
                 if r:
+                    J.anotar(ctx, "voce", texto)
+                    J.anotar(ctx, "jarvis", r)
                     self.fila.put(("msg", {"texto": r}))
                     J.falar(r)
                 else:
@@ -1648,22 +1652,29 @@ class Janela:
             return
         threading.Thread(target=J.atender, args=(texto, "pc", self.view[1]), daemon=True).start()
 
-    def _whats_digitado(self, contato, texto):
-        """'manda mensagem pro Fulano dizendo ...' escrito na janela."""
+    def _whats_digitado(self, contato, texto, ctx=None):
+        """'manda mensagem pro Fulano dizendo ...' escrito na janela.
+        Se você já escreveu pra quem e o quê, manda direto (o seu pedido já é a confirmação)."""
+        def dizer(t):
+            self.fila.put(("msg", {"texto": t}))
+            if ctx:
+                J.anotar(ctx, "jarvis", t)
+
         if not contato:
             contato = self._dialogo("Mandar WhatsApp pra quem?")
             if not contato:
                 return
-        r = self._dialogo(f"Mandar WhatsApp pro {contato}", ok="Enviar",
-                          campos=[("texto", "Mensagem (confira antes de enviar)", texto or "", True)])
-        if not r or not r["texto"].strip():
-            self.fila.put(("msg", {"texto": "Beleza, não mandei."}))
-            return
-        self.fila.put(("msg", {"texto": f"Mandando pro {contato}…"}))
+        if not texto:
+            r = self._dialogo(f"Mandar WhatsApp pro {contato}", ok="Enviar",
+                              campos=[("texto", "Mensagem", "", True)])
+            if not r or not r["texto"].strip():
+                return dizer("Beleza, não mandei.")
+            texto = r["texto"].strip()
+        self._status(f"mandando pro {contato}...")
 
         def trabalho():
-            res = J.mandar_whatsapp(contato, r["texto"].strip())
-            self.fila.put(("msg", {"texto": res}))
+            dizer(J.mandar_whatsapp(contato, texto))
+            self.fila.put(("status", {"texto": "pronto"}))
         threading.Thread(target=trabalho, daemon=True).start()
 
     def mic_apertou(self, _e=None):
