@@ -1488,7 +1488,8 @@ class Janela:
         if pedido is not None:
             self._whats_digitado(*pedido)
             return
-        if J._MUSICA.search(texto) or J._ABRIR.match(texto) or J._DESCANSA.match(texto):
+        if (J._MUSICA.search(texto) or J._ABRIR.match(texto) or J._DESCANSA.match(texto)
+                or J._SALVA_NUM.match(texto.strip().rstrip(".!"))):
             def rapido():
                 r = J.comando_rapido(texto)
                 if r:

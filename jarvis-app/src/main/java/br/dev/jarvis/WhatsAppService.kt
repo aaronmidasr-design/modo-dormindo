@@ -55,6 +55,9 @@ class WhatsAppService : NotificationListenerService() {
                 if (Cfg.pc(this).isNotBlank()) {
                     val r = Brain.pedidosWhats(this)
                     r.optJSONObject("config")?.let { WhatsStore.aplicarDoPc(this, it) }
+                    r.optJSONObject("contatos")?.let { cs ->
+                        cs.keys().forEach { WhatsStore.aprenderNumero(this, it, cs.getString(it)) }
+                    }
                     val arr = r.optJSONArray("pedidos")
                     if (arr != null) for (i in 0 until arr.length()) executarPedido(arr.getJSONObject(i))
                 }

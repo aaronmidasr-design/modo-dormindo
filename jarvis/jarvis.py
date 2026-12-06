@@ -944,7 +944,8 @@ def iniciar_servidor(chave):
                 return self._json(200, {"ok": True})
 
             if self.path == "/whats/pendentes":  # o celular busca pedidos de mensagem feitos no PC
-                return self._json(200, {"pedidos": pegar_pedidos_whats(), "config": whats_config()})
+                return self._json(200, {"pedidos": pegar_pedidos_whats(), "config": whats_config(),
+                                        "contatos": contatos_whats()})
 
             if self.path == "/whats/config":     # o celular mudou alguma configuração
                 aceitou = mudar_whats_config(dados, "celular")
@@ -1226,6 +1227,9 @@ _DESCANSA = re.compile(r"^(?:jarvis[,!.]?\s+)?(?:pode\s+)?(descansa|descansar|li
 def comando_rapido(texto):
     """Pedidos que o PC resolve na hora, sem passar pelo modelo. Devolve a resposta ou None."""
     t = texto.strip()
+    salvo = entender_salvar_numero(t)
+    if salvo:
+        return salvo
     if _DESCANSA.match(t):
         descarregar_modelo()
         return "Liberei a placa de vídeo. Na próxima pergunta eu carrego de novo."
@@ -1395,8 +1399,71 @@ def resultado_pedido_whats(d):
         p["pronto"].set()
 
 
+# ---- números que você mesmo salvou ("salva o número do Fulano 55 51 9999 8888"): sempre pessoa, nunca grupo
+CONTATOS_ARQ = os.path.join(_BASE, "contatos_whatsapp.json")
+_CONTATOS_INICIAIS = {"Passa Fome": "555182832816"}
+
+
+def contatos_whats():
+    try:
+        with open(CONTATOS_ARQ, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        salvar_contatos(dict(_CONTATOS_INICIAIS))
+        return dict(_CONTATOS_INICIAIS)
+
+
+def salvar_contatos(c):
+    with open(CONTATOS_ARQ, "w", encoding="utf-8") as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
+
+
+def _norm_nome(t):
+    import unicodedata
+    t = unicodedata.normalize("NFD", t or "")
+    return re.sub(r"[^a-z0-9]", "", "".join(ch for ch in t if not unicodedata.combining(ch)).lower())
+
+
+def numero_salvo(contato):
+    n = _norm_nome(contato)
+    if not n:
+        return None, None
+    cs = contatos_whats()
+    for nome, num in cs.items():
+        if _norm_nome(nome) == n:
+            return nome, num
+    for nome, num in cs.items():
+        if n in _norm_nome(nome):
+            return nome, num
+    return None, None
+
+
+_SALVA_NUM = re.compile(r"^(?:jarvis[,!.]?\s+)?(?:salva|salve|guarda|guarde|anota|anote|grava|o)\s+(?:o\s+)?(?:n[uú]mero|zap|whats|whatsapp)"
+                        r"\s+(?:do|da|de)\s+(.+?)\s*(?:[:=,]|[ée]|como)?\s*(\+?[\d\s().-]{8,})$", re.I)
+
+
+def entender_salvar_numero(frase):
+    m = _SALVA_NUM.match(frase.strip().rstrip(".!"))
+    if not m:
+        return None
+    d = re.sub(r"\D", "", m.group(2))
+    if len(d) < 10:
+        return None
+    if not d.startswith("55") and len(d) in (10, 11):
+        d = "55" + d
+    nome = _limpar_contato(m.group(1))
+    cs = contatos_whats()
+    cs[nome] = d
+    salvar_contatos(cs)
+    return f"Salvei o número do {nome}. Agora é só pedir: manda mensagem pro {nome} dizendo..."
+
+
 def mandar_whatsapp(contato, texto):
     """Manda de verdade (já confirmado). Devolve uma frase dizendo o que aconteceu."""
+    nome, num = numero_salvo(contato)
+    if num:
+        envio_falho["texto"] = None
+        return abrir_whatsapp_no_pc(num, texto, nome)
     pid = secrets.token_hex(4)
     with _trava_pedidos:
         pedidos_whats[pid] = {"contato": contato, "texto": texto, "estado": "novo", "pronto": threading.Event(),
@@ -1418,7 +1485,8 @@ def mandar_whatsapp(contato, texto):
     erro = p.get("erro") or f"Não consegui mandar pro {contato}."
     if "achei" in erro.lower():
         envio_falho.update(texto=texto, quando=time.time())
-        erro += " Se o nome for outro, me diz \"tenta Fulano\" que eu mando a mesma mensagem."
+        erro += (" Se o nome for outro, me diz \"tenta Fulano\". Ou me passa o número: "
+                 "\"salva o número do Fulano 55 51 9999 8888\".")
     return erro
 
 
