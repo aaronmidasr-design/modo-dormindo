@@ -7,3 +7,6 @@ pillow
 edge-tts
 pygame
 pyttsx3
+winrt-runtime
+winrt-Windows.Foundation
+winrt-Windows.Media.Control

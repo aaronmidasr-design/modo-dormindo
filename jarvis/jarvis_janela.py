@@ -1321,6 +1321,16 @@ class Janela:
         if pedido is not None:
             self._whats_digitado(*pedido)
             return
+        if J._MUSICA.search(texto) or J._ABRIR.match(texto):
+            def rapido():
+                r = J.comando_rapido(texto)
+                if r:
+                    self.fila.put(("msg", {"texto": r}))
+                    J.falar(r)
+                else:
+                    J.atender(texto, "pc", self.view[1])
+            threading.Thread(target=rapido, daemon=True).start()
+            return
         threading.Thread(target=J.atender, args=(texto, "pc", self.view[1]), daemon=True).start()
 
     def _whats_digitado(self, contato, texto):
@@ -1500,6 +1510,25 @@ class Janela:
 
 
 # ---------------------------------------------------------------- inicialização
+def instalar_faltando(ev):
+    """Instala (uma vez) as bibliotecas novas do requirements.txt que ainda não estão no PC."""
+    try:
+        import winrt.windows.media.control  # noqa: F401  (música tocando)
+        return
+    except Exception:
+        pass
+    if not WIN:
+        return
+    ev("status", texto="instalando o que falta (só na 1ª vez)...")
+    py = os.path.join(os.path.dirname(sys.executable), "python.exe")
+    try:
+        subprocess.run([py if os.path.exists(py) else sys.executable, "-m", "pip", "install", "-q",
+                        "--disable-pip-version-check", "-r", os.path.join(PASTA, "requirements.txt")],
+                       creationflags=0x08000000, timeout=600)
+    except Exception:
+        pass
+
+
 def ollama_rodando():
     try:
         J.checar_ollama()
@@ -1527,6 +1556,7 @@ def iniciar_sistemas(jan):
             ev("status", texto="sem cérebro")
             return
 
+    instalar_faltando(ev)
     ev("status", texto="carregando o microfone...")
     try:
         J.carregar_whisper()

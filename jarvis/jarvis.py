@@ -105,6 +105,15 @@ FERRAMENTAS = [
             "consulta": {"type": "string", "description": "O que pesquisar, de forma curta e específica"}},
             "required": ["consulta"]}}},
     {"type": "function", "function": {
+        "name": "abrir_programa",
+        "description": "Abre um programa ou jogo no PC do usuário pelo nome (ex.: Fortnite, Spotify, Discord, Chrome).",
+        "parameters": {"type": "object", "properties": {
+            "nome": {"type": "string", "description": "Nome do programa ou jogo"}}, "required": ["nome"]}}},
+    {"type": "function", "function": {
+        "name": "musica_tocando",
+        "description": "Diz qual música está tocando agora no PC (Spotify, YouTube, etc.).",
+        "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
         "name": "ler_pagina",
         "description": "Abre um link e devolve o texto principal da página (resumido).",
         "parameters": {"type": "object", "properties": {
@@ -167,6 +176,11 @@ def executar_ferramenta(nome, args):
         evento("status", texto=f"pesquisando: {c[:40]}")
         print(f"\n  🔎 pesquisando: {c}")
         return pesquisar_na_internet(c)
+    if nome == "abrir_programa":
+        evento("status", texto="abrindo...")
+        return abrir_programa(str(args.get("nome", "")))
+    if nome == "musica_tocando":
+        return musica_tocando()
     if nome == "ler_pagina":
         u = str(args.get("url", "")).strip()
         evento("status", texto="lendo página...")
@@ -1010,6 +1024,188 @@ def processar_audio(audio):
     processar_comando(texto, "voz")
 
 
+# ---------------------------- PC: ABRIR PROGRAMAS E MÚSICA TOCANDO ----------------------------
+_ABRIR = re.compile(
+    r"^(?:(?:ei|ok|ô)\s+)?(?:jarvis[,!.]?\s+)?(?:por favor\s+)?(?:pode\s+|consegue\s+)?"
+    r"(?:abr[ea]|abrir|inicia|iniciar|executa|executar|roda|rodar|bota|coloca)\s+"
+    r"(?:pra mim\s+)?(?:o |a |os |as |um |uma )?(.+?)(?:\s+pra mim)?(?:\s+por favor)?[.!?]*$", re.I)
+_MUSICA = re.compile(
+    r"(qual|que)\s+(?:é\s+)?(?:a\s+|essa\s+)?(m[uú]sica|som|can[cç][aã]o|faixa)|o\s+que\s+(?:t[aá]|est[aá])\s+tocando|"
+    r"t[aá]\s+tocando\s+o\s+qu[eê]|nome\s+d[ae]ss?a\s+m[uú]sica|quem\s+canta\s+(?:essa|isso)", re.I)
+
+# programas do Windows que não têm atalho no Menu Iniciar
+_APELIDOS = {
+    "bloco de notas": "notepad", "notepad": "notepad", "calculadora": "calc",
+    "explorador de arquivos": "explorer", "arquivos": "explorer", "explorador": "explorer",
+    "configuracoes": "ms-settings:", "configuracao": "ms-settings:", "gerenciador de tarefas": "taskmgr",
+    "paint": "mspaint", "prompt de comando": "cmd", "terminal": "wt",
+}
+_FORTNITE = "com.epicgames.launcher://apps/fn%3A4fe75bbc5a674f4f9b356b5c90567da5%3AFortnite?action=launch&silent=true"
+_cache_atalhos = {"quando": 0, "lista": []}
+
+
+def _normalizar(t):
+    import unicodedata
+    t = unicodedata.normalize("NFD", t.lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9 ]+", " ", t).strip()
+
+
+def _pastas_de_atalhos():
+    pastas = [os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), r"Microsoft\Windows\Start Menu\Programs"),
+              os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs")]
+    try:
+        import ctypes
+        for csidl in (0x10, 0x19):           # Área de Trabalho do usuário e a pública
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0:
+                pastas.append(buf.value)
+    except Exception:
+        pastas.append(os.path.join(os.path.expanduser("~"), "Desktop"))
+    return [p for p in pastas if p and os.path.isdir(p)]
+
+
+def atalhos_do_pc():
+    """Atalhos do Menu Iniciar e da Área de Trabalho: [(nome, caminho)]."""
+    if time.time() - _cache_atalhos["quando"] < 120:
+        return _cache_atalhos["lista"]
+    lista = []
+    for pasta in _pastas_de_atalhos():
+        for raiz, _dirs, arqs in os.walk(pasta):
+            for a in arqs:
+                nome, ext = os.path.splitext(a)
+                if ext.lower() not in (".lnk", ".url", ".appref-ms"):
+                    continue
+                n = _normalizar(nome)
+                if any(p in n for p in ("uninstall", "desinstal", "readme", "leia-me", "help", "ajuda", "website")):
+                    continue
+                lista.append((nome, os.path.join(raiz, a)))
+    _cache_atalhos.update(quando=time.time(), lista=lista)
+    return lista
+
+
+def abrir_programa(pedido):
+    """Abre um programa/jogo pelo nome (só atalhos do Menu Iniciar e da Área de Trabalho)."""
+    import difflib
+    alvo = _normalizar(re.sub(r"^(o|a|os|as)\s+", "", pedido.strip(), flags=re.I))
+    alvo = re.sub(r"\b(jogo|app|aplicativo|programa)\b", "", alvo).strip()
+    if not alvo:
+        return "Abrir o quê?"
+    if sys.platform != "win32":
+        return f"Só sei abrir programas no Windows (pedido: {pedido})."
+    atalhos = atalhos_do_pc()
+    nomes = {_normalizar(n): (n, c) for n, c in atalhos}
+    escolhido = nomes.get(alvo)
+    if not escolhido:
+        contem = [(n, v) for n, v in nomes.items() if alvo in n or (len(n) >= 4 and n in alvo)]
+        if contem:
+            escolhido = sorted(contem, key=lambda x: len(x[0]))[0][1]
+    if not escolhido:
+        perto = difflib.get_close_matches(alvo, list(nomes), n=1, cutoff=0.72)
+        if perto:
+            escolhido = nomes[perto[0]]
+    try:
+        if escolhido:
+            os.startfile(escolhido[1])
+            return f"Abrindo {escolhido[0]}."
+        if alvo in _APELIDOS:
+            os.startfile(_APELIDOS[alvo]) if ":" in _APELIDOS[alvo] else subprocess_abrir(_APELIDOS[alvo])
+            return f"Abrindo {pedido.strip()}."
+        if "fortnite" in alvo:
+            os.startfile(_FORTNITE)
+            return "Abrindo o Fortnite pela Epic Games."
+    except Exception as e:
+        return f"Tentei abrir {pedido.strip()}, mas deu erro: {e}"
+    return f"Não achei “{pedido.strip()}” nos atalhos do PC. Ele precisa ter atalho no Menu Iniciar ou na Área de Trabalho."
+
+
+def subprocess_abrir(cmd):
+    import subprocess
+    subprocess.Popen(cmd, shell=False, creationflags=0x00000008 | 0x00000200)
+
+
+def musica_tocando():
+    """O que está tocando no PC (Spotify, YouTube no navegador, etc.)."""
+    if sys.platform != "win32":
+        return "Só sei ver a música no Windows."
+    achados = []
+    try:
+        import asyncio
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Gerente
+
+        async def pegar():
+            ger = await Gerente.request_async()
+            res = []
+            for s in ger.get_sessions():
+                try:
+                    tocando = int(s.get_playback_info().playback_status) == 4     # 4 = tocando
+                    p = await s.try_get_media_properties_async()
+                    if p and p.title:
+                        res.append((tocando, p.title, p.artist or "", s.source_app_user_model_id or ""))
+                except Exception:
+                    pass
+            return res
+        achados = asyncio.run(pegar())
+    except Exception:
+        pass
+    if achados:
+        achados.sort(key=lambda x: not x[0])
+        tocando, titulo, artista, app = achados[0]
+        app_nome = "Spotify" if "spotify" in app.lower() else "navegador" if any(
+            b in app.lower() for b in ("chrome", "msedge", "firefox", "opera", "brave")) else app.split("!")[0].split(".")[0]
+        estado = "Tá tocando" if tocando else "Tá pausado"
+        return f"{estado} {titulo}" + (f", de {artista}" if artista else "") + (f", no {app_nome}" if app_nome else "") + "."
+    # plano B: título da janela do Spotify ("Artista - Música")
+    t = _titulo_spotify()
+    if t:
+        return f"No Spotify: {t}."
+    return "Não tem nenhuma música tocando no PC agora (ou o app não informa pro Windows)."
+
+
+def _titulo_spotify():
+    try:
+        import ctypes
+        from ctypes import wintypes
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        achado = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cada(h, _l):
+            if not u.IsWindowVisible(h):
+                return True
+            n = u.GetWindowTextLengthW(h)
+            if n == 0:
+                return True
+            b = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(h, b, n + 1)
+            pid = wintypes.DWORD()
+            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+            hp = k.OpenProcess(0x1000, False, pid.value)
+            if hp:
+                nome = ctypes.create_unicode_buffer(260)
+                tam = wintypes.DWORD(260)
+                if k.QueryFullProcessImageNameW(hp, 0, nome, ctypes.byref(tam)) and nome.value.lower().endswith("spotify.exe"):
+                    if " - " in b.value:
+                        achado.append(b.value)
+                k.CloseHandle(hp)
+            return True
+        u.EnumWindows(cada, 0)
+        return achado[0] if achado else None
+    except Exception:
+        return None
+
+
+def comando_rapido(texto):
+    """Pedidos que o PC resolve na hora, sem passar pelo modelo. Devolve a resposta ou None."""
+    t = texto.strip()
+    if _MUSICA.search(t):
+        return musica_tocando()
+    m = _ABRIR.match(t)
+    if m and len(m.group(1).split()) <= 5:
+        return abrir_programa(m.group(1))
+    return None
+
+
 # ---------------------------- MANDAR WHATSAPP PELO PC ----------------------------
 # Como funciona:
 #  1) o PC cria um "pedido" e o app do celular (que confere a cada poucos segundos) pega ele;
@@ -1203,6 +1399,12 @@ def processar_comando(texto, origem="voz"):
     pedido = entender_envio(texto)
     ctx = CTX_VOZ
     evento("usuario", texto=texto, origem=origem, ctx=ctx)
+    if pedido is None:
+        resposta = comando_rapido(texto)
+        if resposta:
+            evento("msg", texto=resposta)
+            threading.Thread(target=falar, args=(resposta, True), daemon=True).start()
+            return
     if pedido is not None:
         threading.Thread(target=fluxo_whats, args=(pedido[0], pedido[1], True), daemon=True).start()
     else:
