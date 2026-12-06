@@ -267,6 +267,7 @@ class Janela:
         self.cfg = carregar_config()
         J.FALAR = self.cfg.get("falar", True)
         J.TELA = self.cfg.get("tela_modo", "auto")
+        J.MAIS18 = bool(self.cfg.get("mais18", False))
         self.tema_nome = self.cfg.get("tema") or tema_do_windows()
         self.rotulos = []
         self.atual = None
@@ -680,6 +681,7 @@ class Janela:
         self.chip_voz = self._chip(linha, self.alternar_voz)
         self.chip_tela = self._chip(linha, self.alternar_tela)
         self.chip_escuta = self._chip(linha, self.alternar_escuta)
+        self.chip_18 = self._chip(linha, self.alternar_18)
         self._atualizar_chips()
 
         self.btn_enviar = BotaoRedondo(linha, T["painel"], T["botao"], T["botao_txt"], "↑", 34, self.f_seta)
@@ -721,6 +723,7 @@ class Janela:
         self._pintar_chip(self.chip_tela, nomes.get(J.TELA, nomes["auto"]), J.TELA != "nunca")
         self._pintar_chip(self.chip_escuta, "👂  Ouvindo “Jarvis”" if J.ESCUTA_ATIVA else "👂  “Jarvis” desligado",
                           J.ESCUTA_ATIVA)
+        self._pintar_chip(self.chip_18, "🔞  18+ ligado" if J.MAIS18 else "🔞  18+", J.MAIS18)
 
     def _colar(self, _e=None):
         try:
@@ -1765,6 +1768,13 @@ class Janela:
         salvar_config(self.cfg)
         self._atualizar_chips()
         self._status("diga “Jarvis” pra falar comigo" if novo else "pronto")
+
+    def alternar_18(self):
+        J.MAIS18 = not J.MAIS18
+        self.cfg["mais18"] = J.MAIS18
+        salvar_config(self.cfg)
+        self._atualizar_chips()
+        self._status("modo 18+ ligado" if J.MAIS18 else "modo 18+ desligado")
 
     def alternar_tela(self):
         ordem = ["auto", "sempre", "nunca"]

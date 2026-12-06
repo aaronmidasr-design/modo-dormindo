@@ -98,7 +98,15 @@ def system_prompt(com_tela):
     else:
         p += (" Você consegue ver a tela do PC quando a pergunta é sobre ela, mas nesta "
               "pergunta não há print; não diga que só pode ajudar com a tela.")
+    if MAIS18:
+        p += ("\nMODO 18+ LIGADO (o Aaron é adulto e ligou isso de propósito): pode falar palavrão à "
+              "vontade, fazer piada pesada, humor ácido e zoeira sem filtro, e conversar abertamente sobre "
+              "sexo, relacionamento, bebida, festa e outros assuntos adultos, sem dar sermão, sem avisos "
+              "de 'isso é inapropriado' e sem amaciar a linguagem. Fale como um amigo adulto falaria.")
     return p
+
+
+MAIS18 = False      # chip 🔞 na janela
 
 
 PALAVRAS_TELA = re.compile(
