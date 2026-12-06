@@ -1168,6 +1168,8 @@ class Janela:
                          "🚫 Grupos são sempre ignorados: ele não lê nem responde.",
                  font=self.f_peq, fg=T["fraco"], bg=T["painel"], anchor="w", justify="left").pack(fill="x", pady=(12, 0))
 
+        self._grade_contatos(col, cfg)
+
         # mensagens
         cab = tk.Frame(col, bg=T["bg"])
         cab.pack(fill="x", pady=(20, 6))
@@ -1196,6 +1198,120 @@ class Janela:
             self._pilula(b, "🔊 Ler", T["painel"], T["texto"],
                          lambda m=m: threading.Thread(target=J.falar, args=(f"{m['contato']} disse: {m['texto']}", True),
                                                       daemon=True).start(), fundo=T["painel"]).pack(side="left", padx=6)
+
+    # ---------- contatos salvos (um quadradinho pra cada) ----------
+    def _grade_contatos(self, col, cfg):
+        T = self.T
+        cab = tk.Frame(col, bg=T["bg"])
+        cab.pack(fill="x", pady=(20, 6))
+        tk.Label(cab, text="CONTATOS DO JARVIS", font=self.f_peq, fg=T["fraco"], bg=T["bg"]).pack(side="left")
+        tk.Label(cab, text="só pessoas · nunca grupo", font=self.f_peq, fg=T["fraco"], bg=T["bg"]).pack(side="right")
+        sempre = [x.strip() for x in cfg.get("sempre", "").split(",") if x.strip()]
+        sempre_n = {J._norm_nome(x) for x in sempre}
+        contatos = sorted(J.contatos_whats().items(), key=lambda kv: kv[0].lower())
+        grade = tk.Frame(col, bg=T["bg"])
+        grade.pack(fill="x")
+        colunas = 3 if self._largura_coluna() > 620 else 2
+        for i in range(colunas):
+            grade.columnconfigure(i, weight=1, uniform="ct")
+        cores = ["#D97757", "#6A9BCC", "#8DB86B", "#C78BD6", "#E0B860", "#5FB3B3"]
+
+        itens = contatos + [None]
+        for i, item in enumerate(itens):
+            r, c = divmod(i, colunas)
+            if item is None:
+                card = Redondo(grade, T["bg"], T["bg"], raio=14, pad=(14, 14), borda=T["borda"], modo="fill")
+                card.grid(row=r, column=c, sticky="nsew", padx=4, pady=4)
+                lb = tk.Label(card.dentro, text="＋  Adicionar contato", font=self.f_txt, fg=T["fraco"], bg=T["bg"],
+                              cursor="hand2", pady=18)
+                lb.pack(fill="both", expand=True)
+                for w in (card, card.dentro, lb):
+                    w.bind("<Button-1>", lambda e: self._editar_contato(None))
+                continue
+            nome, num = item
+            card = Redondo(grade, T["bg"], T["painel"], raio=14, pad=(14, 12), borda=T["borda"], modo="fill")
+            card.grid(row=r, column=c, sticky="nsew", padx=4, pady=4)
+            d = card.dentro
+            topo = tk.Frame(d, bg=T["painel"])
+            topo.pack(fill="x")
+            cor = cores[sum(map(ord, nome)) % len(cores)]
+            av = tk.Canvas(topo, width=34, height=34, bg=T["painel"], highlightthickness=0)
+            av.create_oval(1, 1, 33, 33, fill=cor, outline=cor)
+            av.create_text(17, 17, text=(nome[:1] or "?").upper(), fill="#FFFFFF", font=self.f_txt_b)
+            av.pack(side="left")
+            info = tk.Frame(topo, bg=T["painel"])
+            info.pack(side="left", padx=8, fill="x", expand=True)
+            tk.Label(info, text=nome, font=self.f_txt_b, fg=T["texto"], bg=T["painel"], anchor="w").pack(fill="x")
+            tk.Label(info, text=self._formatar_numero(num), font=self.f_peq, fg=T["fraco"], bg=T["painel"],
+                     anchor="w").pack(fill="x")
+            b = tk.Frame(d, bg=T["painel"])
+            b.pack(fill="x", pady=(10, 0))
+            self._pilula(b, "✉ Mandar", T["botao"], T["botao_txt"], lambda n=nome: self._whats_digitado(n, None),
+                         fundo=T["painel"]).pack(side="left")
+            ligado = J._norm_nome(nome) in sempre_n
+            self._pilula(b, "🔊" if ligado else "🔈", T["botao"] if ligado else T["painel"],
+                         T["botao_txt"] if ligado else T["fraco"],
+                         lambda n=nome, l=ligado: self._alternar_sempre(n, l), fundo=T["painel"]).pack(side="left", padx=4)
+            self._pilula(b, "🗑", T["painel"], T["fraco"], lambda n=nome: self._apagar_contato(n),
+                         fundo=T["painel"]).pack(side="right")
+            self._pilula(b, "✎", T["painel"], T["fraco"], lambda n=nome: self._editar_contato(n),
+                         fundo=T["painel"]).pack(side="right", padx=4)
+        tk.Label(col, text="🔊 = sempre lê em voz alta as mensagens dessa pessoa.   "
+                           "Também dá pra falar: \"salva o número do Fulano 55 51 9999 8888\".",
+                 font=self.f_peq, fg=T["fraco"], bg=T["bg"], anchor="w", justify="left",
+                 wraplength=self._largura_coluna()).pack(fill="x", pady=(6, 0))
+
+    @staticmethod
+    def _formatar_numero(n):
+        d = re.sub(r"\D", "", n or "")
+        if d.startswith("55") and len(d) in (12, 13):
+            loc = d[4:]
+            return f"+55 {d[2:4]} {loc[:-4]}-{loc[-4:]}"
+        return "+" + d if d else ""
+
+    def _alternar_sempre(self, nome, ligado):
+        atuais = [x.strip() for x in J.whats_config().get("sempre", "").split(",") if x.strip()]
+        if ligado:
+            atuais = [x for x in atuais if J._norm_nome(x) != J._norm_nome(nome)]
+        else:
+            atuais.append(nome)
+        J.mudar_whats_config({"sempre": ", ".join(atuais)})
+        self._remontar_mantendo_rolagem()
+
+    def _apagar_contato(self, nome):
+        if self._dialogo(f"Apagar {nome}?", confirmar="Ele sai da lista de contatos do Jarvis."):
+            cs = J.contatos_whats()
+            cs.pop(nome, None)
+            J.salvar_contatos(cs)
+            self._remontar_mantendo_rolagem()
+
+    def _editar_contato(self, nome):
+        cs = J.contatos_whats()
+        r = self._dialogo("Novo contato" if nome is None else f"Editar {nome}", ok="Salvar",
+                          campos=[("nome", "Nome (como você vai chamar ele pro Jarvis)", nome or "", False),
+                                  ("num", "Número do WhatsApp com DDD (ex: 55 51 9 9999 8888)",
+                                   self._formatar_numero(cs.get(nome, "")) if nome else "", False)])
+        if not r:
+            return
+        novo = r["nome"].strip()
+        d = re.sub(r"\D", "", r["num"])
+        if not d.startswith("55") and len(d) in (10, 11):
+            d = "55" + d
+        if nome is not None and not novo:          # nome apagado = remover contato
+            if self._dialogo(f"Apagar {nome}?", confirmar="Ele sai da lista de contatos do Jarvis."):
+                cs.pop(nome, None)
+                J.salvar_contatos(cs)
+                self._remontar_mantendo_rolagem()
+            return
+        if not novo or len(d) < 12:
+            self._dialogo("Faltou alguma coisa", confirmar="Coloca o nome e o número com DDD (ex: 55 51 9 9999 8888).",
+                          ok="Ok")
+            return
+        if nome is not None:
+            cs.pop(nome, None)
+        cs[novo] = d
+        J.salvar_contatos(cs)
+        self._remontar_mantendo_rolagem()
 
     # ================================================= diálogos
     def _dialogo(self, titulo, valor="", confirmar=None, campos=None, ok=None):
