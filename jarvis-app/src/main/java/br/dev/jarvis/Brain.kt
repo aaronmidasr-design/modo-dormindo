@@ -18,7 +18,12 @@ object Cfg {
     fun chave(c: Context): String = sp(c).getString("chave", "") ?: ""
     fun pocketUrl(c: Context): String = sp(c).getString("pocket", "http://127.0.0.1:8080") ?: ""
     fun pocketChave(c: Context): String = sp(c).getString("pocket_chave", "") ?: ""
-    fun nome(c: Context): String = sp(c).getString("nome", "Noname") ?: "Noname"
+    fun nome(c: Context): String {
+        val n = sp(c).getString("nome", "Aaron") ?: "Aaron"
+        return if (n == "Noname") "Aaron" else n
+    }
+    fun chat(c: Context): String = sp(c).getString("chat", "[]") ?: "[]"
+    fun setChat(c: Context, json: String) = sp(c).edit().putString("chat", json).apply()
     fun verTela(c: Context) = sp(c).getBoolean("tela", true)
     fun falar(c: Context) = sp(c).getBoolean("falar", true)
     fun pesquisar(c: Context) = sp(c).getBoolean("pesquisar", true)
@@ -67,6 +72,30 @@ object Brain {
         if (code != 200) throw RuntimeException("HTTP $code")
         return JSONObject(body).optString("modelo", "?")
     }
+
+    /** Conversa salva no PC: lista de (quem, texto, origem). */
+    fun conversa(c: Context): List<Triple<String, String, String>> {
+        val con = abrir(urlPc(c, "/conversa"), "GET", 4_000, 10_000)
+        con.setRequestProperty("X-Chave", Cfg.chave(c))
+        val (code, body) = ler(con)
+        if (code != 200) throw RuntimeException("HTTP $code")
+        val arr = JSONObject(body).getJSONArray("mensagens")
+        return (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            Triple(o.optString("quem"), o.optString("texto"), o.optString("origem"))
+        }
+    }
+
+    /** Começa conversa nova também no PC. */
+    fun novaNoPc(c: Context) {
+        if (Cfg.pc(c).isBlank()) return
+        val con = abrir(urlPc(c, "/nova"), "POST", 4_000, 30_000)
+        con.setRequestProperty("X-Chave", Cfg.chave(c))
+        enviar(con, "{}".toByteArray())
+        ler(con)
+    }
+
+    fun limparLocal() = historicoLocal.clear()
 
     private fun urlPc(c: Context, path: String): String {
         var base = Cfg.pc(c).trim().removePrefix("http://").trimEnd('/')

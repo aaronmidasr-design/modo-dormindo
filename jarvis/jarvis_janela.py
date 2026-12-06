@@ -211,7 +211,8 @@ class Janela:
         J.FALAR = self.cfg.get("falar", True)
         J.TELA = self.cfg.get("tela_modo", "auto")
         self.tema_nome = self.cfg.get("tema") or tema_do_windows()
-        self.mensagens = []       # (quem, texto, origem)
+        J.carregar_conversa()
+        self.mensagens = [(r.get("quem"), r.get("texto", ""), r.get("origem")) for r in J.registro]
         self.rotulos = []         # labels que precisam de wraplength
         self.atual = None         # label da resposta sendo escrita
         self.atual_txt = ""
@@ -271,6 +272,8 @@ class Janela:
         for quem, texto, origem in self.mensagens:
             self._desenhar(quem, texto, origem)
         self._status(self.status_txt)
+        if self.mensagens:
+            self.root.after(150, self._no_fim)
 
     def _topo(self):
         T = self.T
@@ -459,7 +462,7 @@ class Janela:
         if quem == "voce":
             linha = tk.Frame(self.coluna, bg=T["bg"])
             linha.pack(fill="x", pady=(14, 2))
-            if origem and origem != "janela":
+            if origem and origem not in ("janela", "pc"):
                 tk.Label(linha, text={"celular": "📱 pelo celular", "voz": "🎤 por voz"}.get(origem, origem),
                          font=self.f_peq, fg=T["fraco"], bg=T["bg"]).pack(anchor="e", padx=4)
             b = Redondo(linha, T["bg"], T["bolha"], raio=18, pad=(16, 10))
@@ -521,7 +524,9 @@ class Janela:
         self._atualizar_chips()
 
     def limpar(self):
-        J.historico.clear()
+        if J.trava.locked():
+            return
+        J.nova_conversa()
         self.mensagens.clear()
         self.montar()
 
@@ -536,7 +541,7 @@ class Janela:
         self._altura_texto()
         J.parar_fala()
         self.adicionar("voce", texto)
-        threading.Thread(target=J.atender, args=(texto,), daemon=True).start()
+        threading.Thread(target=J.atender, args=(texto, "pc"), daemon=True).start()
 
     def mic_apertou(self, _e=None):
         if J.whisper_model is None:
@@ -601,6 +606,9 @@ class Janela:
                 elif tipo == "info":
                     self.info_txt = d["texto"]
                     self.lbl_info.configure(text=d["texto"])
+                elif tipo == "nova":
+                    self.mensagens.clear()
+                    self.montar()
                 elif tipo == "msg":
                     self.adicionar("jarvis", d["texto"])
         except queue.Empty:

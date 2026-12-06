@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var chipTela: TextView
     private lateinit var chipWeb: TextView
     private var inicial: View? = null
+    private val mensagens = mutableListOf<Triple<String, String, String>>() // quem, texto, origem
     private var tts: TextToSpeech? = null
     private var ttsOk = false
     private var ocupado = false
@@ -100,14 +101,71 @@ class MainActivity : Activity() {
         root.addView(compositor())
 
         setContentView(root)
-        mostrarTelaInicial()
+        carregarLocal()
+        redesenharTudo()
 
         tts = TextToSpeech(this) { st ->
             ttsOk = st == TextToSpeech.SUCCESS
             if (ttsOk) tts?.language = Locale("pt", "BR")
         }
 
-        if (Cfg.pc(this).isBlank()) abrirConfig() else testarConexao()
+        if (Cfg.pc(this).isBlank()) abrirConfig()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (Cfg.pc(this).isNotBlank() && !ocupado) testarConexao()
+    }
+
+    // ---------------- conversa salva ----------------
+
+    private fun carregarLocal() {
+        mensagens.clear()
+        try {
+            val arr = org.json.JSONArray(Cfg.chat(this))
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                mensagens.add(Triple(o.optString("quem"), o.optString("texto"), o.optString("origem")))
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun salvarLocal() {
+        val arr = org.json.JSONArray()
+        mensagens.takeLast(300).forEach { (q, t, o) ->
+            arr.put(org.json.JSONObject().put("quem", q).put("texto", t).put("origem", o))
+        }
+        Cfg.setChat(this, arr.toString())
+    }
+
+    private fun redesenharTudo() {
+        lista.removeAllViews()
+        inicial = null
+        if (mensagens.isEmpty()) {
+            mostrarTelaInicial()
+            return
+        }
+        for ((q, t, o) in mensagens) {
+            if (q == "voce") minhaMensagem(t, o) else respostaJarvis(t)
+        }
+        rolarPraBaixo()
+    }
+
+    /** Puxa a conversa do PC (a mesma da janela do Jarvis). */
+    private fun sincronizar() {
+        Thread {
+            val doPc = (try { Brain.conversa(this) } catch (_: Throwable) { null }) ?: return@Thread
+            ui.post {
+                if (ocupado) return@post
+                if (doPc.isEmpty() && mensagens.isNotEmpty()) return@post
+                if (doPc != mensagens.toList()) {
+                    mensagens.clear()
+                    mensagens.addAll(doPc)
+                    salvarLocal()
+                    redesenharTudo()
+                }
+            }
+        }.start()
     }
 
     @Suppress("DEPRECATION")
@@ -288,8 +346,14 @@ class MainActivity : Activity() {
         inicial = null
     }
 
-    private fun minhaMensagem(texto: String) {
+    private fun minhaMensagem(texto: String, origem: String = "celular") {
         sairDaTelaInicial()
+        val rotulo = when (origem) { "pc" -> "💻 no PC"; "voz" -> "🎤 por voz no PC"; else -> null }
+        if (rotulo != null) {
+            lista.addView(TextView(this).apply {
+                text = rotulo; textSize = 11f; setTextColor(T.fraco)
+            }, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END; topMargin = dp(14) })
+        }
         val tv = TextView(this).apply {
             text = texto
             textSize = 16f
@@ -362,6 +426,9 @@ class MainActivity : Activity() {
                     resp.text = res.texto
                     resp.setTextColor(T.texto)
                     statusConectado(res.origem == "PC")
+                    mensagens.add(Triple("voce", texto, "celular"))
+                    mensagens.add(Triple("jarvis", res.texto, "celular"))
+                    salvarLocal()
                     if (Cfg.falar(this) && ttsOk) tts?.speak(res.texto, TextToSpeech.QUEUE_FLUSH, null, "r")
                 }
                 rolarPraBaixo()
@@ -423,9 +490,13 @@ class MainActivity : Activity() {
     private fun limparConversa() {
         if (ocupado) return
         tts?.stop()
-        lista.removeAllViews()
-        limparNaProxima = true
-        mostrarTelaInicial()
+        mensagens.clear()
+        salvarLocal()
+        Brain.limparLocal()
+        redesenharTudo()
+        Thread {
+            try { Brain.novaNoPc(this) } catch (_: Throwable) { ui.post { limparNaProxima = true } }
+        }.start()
     }
 
     private fun testarConexao() {
@@ -434,6 +505,7 @@ class MainActivity : Activity() {
         Thread {
             val ok = try { Brain.ping(this); true } catch (_: Throwable) { false }
             ui.post { statusConectado(ok) }
+            if (ok) sincronizar()
         }.start()
     }
 
@@ -448,7 +520,7 @@ class MainActivity : Activity() {
             })
             return EditText(this).apply { setText(valor); hint = dica; setSingleLine() }.also { box.addView(it) }
         }
-        val nome = campo("Seu nome", Cfg.nome(this), "Noname")
+        val nome = campo("Como o Jarvis te chama", Cfg.nome(this), "Aaron")
         val pc = campo("Endereço do PC (aparece na janela do Jarvis)", Cfg.pc(this), "192.168.0.10:8765")
         val chave = campo("Chave do PC", Cfg.chave(this), "ex: a1b2c3d4")
         val pocket = campo("Reserva: endereço do PocketPal", Cfg.pocketUrl(this), "http://127.0.0.1:8080")
@@ -462,9 +534,9 @@ class MainActivity : Activity() {
                 Cfg.salvar(this, pc.text.toString().trim(), chave.text.toString().trim(),
                     pocket.text.toString().trim().ifEmpty { "http://127.0.0.1:8080" },
                     pocketChave.text.toString().trim(),
-                    nome.text.toString().trim().ifEmpty { "Noname" })
+                    nome.text.toString().trim().ifEmpty { "Aaron" })
                 testarConexao()
-                if (inicial != null) { lista.removeAllViews(); mostrarTelaInicial() }
+                if (mensagens.isEmpty()) redesenharTudo()
             }
             .setNegativeButton("Cancelar", null)
             .show()

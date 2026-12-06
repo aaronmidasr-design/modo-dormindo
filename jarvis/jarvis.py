@@ -37,7 +37,7 @@ TELA = "auto"                        # "auto" = só olha a tela quando a pergunt
                                      # "sempre" = print em toda pergunta, "nunca" = nunca
 LARGURA_PRINT = 1280                 # print menor = resposta mais rápida
 FALAR = True                         # False = só escreve, não fala
-NOME = "Noname"
+NOME = "Aaron"
 PORTA_APP = 8765                     # porta pro app do celular se conectar
 # =========================================================
 
@@ -66,11 +66,13 @@ def system_prompt(com_tela):
         "horários de lojas ou qualquer fato que você não tenha certeza ou que possa ter mudado. "
         "Depois de pesquisar, responda com base nos resultados e diga de onde veio a informação. "
         "Use ler_pagina se precisar de mais detalhes de um link dos resultados. "
-        "Nunca invente; se não souber e não achar, diga isso."
+        "Nunca invente; se não souber e não achar, diga isso. "
+        "Responda SEMPRE à última mensagem do usuário. Não repita uma resposta que você já deu: "
+        "se a pergunta for parecida, traga algo novo ou mais detalhado."
     )
     if com_tela:
-        p += (" Junto com a pergunta vai um print da tela atual do PC. Use-o para responder "
-              "o que tiver a ver com a tela.")
+        p += (" Junto com a pergunta vai um print da tela atual do PC. Use-o só para o que a "
+              "pergunta pedir sobre a tela; não descreva a tela se não pediram.")
     else:
         p += (" Você consegue ver a tela do PC quando a pergunta é sobre ela, mas nesta "
               "pergunta não há print; não diga que só pode ajudar com a tela.")
@@ -78,9 +80,9 @@ def system_prompt(com_tela):
 
 
 PALAVRAS_TELA = re.compile(
-    r"\b(tela|telas|screen|print|monitor|janela|aba|abas|abert[oa]s?|vendo|olha|olhe|isso|isto|"
-    r"esse|essa|este|esta|aqui|erro|erros|c[oó]digo|p[aá]gina|site|bot[aã]o|clico|clicar|clique|"
-    r"aparece|apareceu|mostrando|resume|resuma|resumir)\b", re.IGNORECASE)
+    r"\b(tela|telas|screen|print|printscreen|monitor|janela|janelas|aba|abas|"
+    r"(no|do|meu) (pc|computador|notebook)|(t[oô]|estou|t[aá]) vendo|aberto no|aparecendo|clico|clicar)\b",
+    re.IGNORECASE)
 
 
 def precisa_tela(pergunta, tela):
@@ -182,7 +184,50 @@ def _nada(*a, **k):
 # A janela (jarvis_janela.py) troca isso por uma função que atualiza a tela.
 # Tipos: inicio, token(texto), fim(texto), usuario(texto, origem), status(texto), erro(texto)
 evento = _nada
-historico = []
+historico = []          # o que vai pro modelo: {role, content}
+registro = []           # o que aparece na tela: {quem, texto, origem, hora}
+CONVERSA_ARQ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conversa.json")
+PASTA_CONVERSAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "conversas")
+_trava_arquivo = threading.Lock()
+
+
+def carregar_conversa():
+    registro.clear()
+    historico.clear()
+    try:
+        with open(CONVERSA_ARQ, encoding="utf-8") as f:
+            registro.extend(json.load(f))
+    except Exception:
+        return
+    for r in registro:
+        if r.get("quem") in ("voce", "jarvis"):
+            historico.append({"role": "user" if r["quem"] == "voce" else "assistant", "content": r["texto"]})
+
+
+def salvar_conversa():
+    with _trava_arquivo:
+        try:
+            tmp = CONVERSA_ARQ + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(registro, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, CONVERSA_ARQ)
+        except Exception as e:
+            print(f"  (não consegui salvar a conversa: {e})")
+
+
+def nova_conversa():
+    """Arquiva a conversa atual em conversas/ e começa outra."""
+    if registro:
+        try:
+            os.makedirs(PASTA_CONVERSAS, exist_ok=True)
+            nome = time.strftime("%Y-%m-%d_%H-%M-%S") + ".json"
+            with open(os.path.join(PASTA_CONVERSAS, nome), "w", encoding="utf-8") as f:
+                json.dump(registro, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+    registro.clear()
+    historico.clear()
+    salvar_conversa()
 falando = threading.Event()
 whisper_model = None
 
@@ -221,7 +266,7 @@ def _chamar_ollama(mensagens, usar_ferramentas):
         "messages": mensagens,
         "stream": True,
         "keep_alive": "30m",
-        "options": {"num_ctx": 8192, "temperature": 0.6},
+        "options": {"num_ctx": 8192, "temperature": 0.7, "repeat_penalty": 1.15},
     }
     if usar_ferramentas:
         corpo["tools"] = FERRAMENTAS
@@ -253,7 +298,7 @@ def _chamar_ollama(mensagens, usar_ferramentas):
     return texto, chamadas
 
 
-def perguntar_ia(pergunta, tela=None):
+def perguntar_ia(pergunta, tela=None, origem="pc"):
     global _sem_ferramentas
     com_tela = precisa_tela(pergunta, tela)
     msg = {"role": "user", "content": pergunta}
@@ -265,7 +310,7 @@ def perguntar_ia(pergunta, tela=None):
             com_tela = False
             print(f"  (não consegui tirar print: {e})")
 
-    mensagens = [{"role": "system", "content": system_prompt(com_tela)}] + historico[-8:] + [msg]
+    mensagens = [{"role": "system", "content": system_prompt(com_tela)}] + historico[-12:] + [msg]
     evento("inicio")
     evento("status", texto="pensando...")
     print("JARVIS: ", end="", flush=True)
@@ -298,6 +343,10 @@ def perguntar_ia(pergunta, tela=None):
     # guarda só o texto no histórico (sem as imagens, pra não pesar)
     historico.append({"role": "user", "content": pergunta})
     historico.append({"role": "assistant", "content": resposta})
+    hora = time.strftime("%H:%M")
+    registro.append({"quem": "voce", "texto": pergunta, "origem": origem, "hora": hora})
+    registro.append({"quem": "jarvis", "texto": resposta, "origem": origem, "hora": hora})
+    salvar_conversa()
     return resposta
 
 
@@ -438,10 +487,25 @@ def iniciar_servidor(chave):
             if self.path == "/ping":
                 if not self._autorizado():
                     return self._json(401, {"erro": "chave errada"})
-                return self._json(200, {"ok": True, "modelo": MODELO})
+                return self._json(200, {"ok": True, "modelo": MODELO, "nome": NOME})
+            if self.path == "/conversa":
+                if not self._autorizado():
+                    return self._json(401, {"erro": "chave errada"})
+                return self._json(200, {"mensagens": registro[-200:]})
             self._json(404, {"erro": "não existe"})
 
         def do_POST(self):
+            if self.path == "/nova":
+                if not self._autorizado():
+                    return self._json(401, {"erro": "chave errada"})
+                if not trava.acquire(timeout=30):
+                    return self._json(503, {"erro": "ocupado"})
+                try:
+                    nova_conversa()
+                    evento("nova")
+                finally:
+                    trava.release()
+                return self._json(200, {"ok": True})
             if self.path != "/chat":
                 return self._json(404, {"erro": "não existe"})
             if not self._autorizado():
@@ -455,13 +519,14 @@ def iniciar_servidor(chave):
             if not texto:
                 return self._json(400, {"erro": "texto vazio"})
             if dados.get("limpar"):
-                historico.clear()
+                nova_conversa()
             if not trava.acquire(timeout=120):
                 return self._json(503, {"erro": "ocupado respondendo outra coisa"})
             try:
                 print(f"\nVocê (celular): {texto}")
                 evento("usuario", texto=texto, origem="celular")
-                resposta = perguntar_ia(texto, tela=None if dados.get("tela", True) else "nunca")
+                resposta = perguntar_ia(texto, tela=None if dados.get("tela", True) else "nunca",
+                                        origem="celular")
                 if dados.get("falar_no_pc"):
                     threading.Thread(target=falar, args=(resposta,), daemon=True).start()
                 self._json(200, {"resposta": resposta})
@@ -478,12 +543,12 @@ def iniciar_servidor(chave):
 
 
 # ---------------------------- LOOP ----------------------------
-def atender(pergunta):
+def atender(pergunta, origem="pc"):
     if not trava.acquire(blocking=False):
         print("  (calma, ainda tô respondendo a anterior)")
         return
     try:
-        resposta = perguntar_ia(pergunta)
+        resposta = perguntar_ia(pergunta, origem=origem)
         falar(resposta)
     except urllib.error.URLError as e:
         print(f"\n❌ Não achei o Ollama ({e}). Ele está aberto? Rode: ollama serve")
@@ -527,7 +592,7 @@ def processar_audio(audio):
         return
     print(f"Você (voz): {texto}")
     evento("usuario", texto=texto, origem="voz")
-    threading.Thread(target=atender, args=(texto,), daemon=True).start()
+    threading.Thread(target=atender, args=(texto, "voz"), daemon=True).start()
 
 
 def checar_ollama():
@@ -543,6 +608,7 @@ def checar_ollama():
 
 
 def main():
+    carregar_conversa()
     print("=" * 52)
     print("  J.A.R.V.I.S. — iniciando")
     print("=" * 52)
@@ -581,8 +647,8 @@ def main():
         if texto.lower() in ("sair", "exit", "quit"):
             break
         if texto.lower() == "limpar":
-            historico.clear()
-            print("  (conversa esquecida)\n")
+            nova_conversa()
+            print("  (conversa nova)\n")
             continue
         atender(texto)
     print("Até mais.")
