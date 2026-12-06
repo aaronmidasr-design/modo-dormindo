@@ -918,15 +918,21 @@ def iniciar_servidor(chave):
                 return self._json(200, {"nivel": nivel, "resumo": resumo})
 
             if self.path == "/aviso_whatsapp":   # o celular avisa o PC (aparece na janela e pode falar)
-                evento("whatsapp", contato=str(dados.get("contato", ""))[:80], texto=str(dados.get("texto", ""))[:500],
-                       nivel=str(dados.get("nivel", "normal")), resumo=str(dados.get("resumo", ""))[:140])
+                ultimo_contato_celular[0] = time.time()
+                m = registrar_mensagem_whats(dados)
+                if dados.get("mostrar", True):
+                    evento("whatsapp", **m)
                 fala = str(dados.get("falar") or "").strip()
                 if fala:
                     threading.Thread(target=falar, args=(fala[:500], True), daemon=True).start()
                 return self._json(200, {"ok": True})
 
             if self.path == "/whats/pendentes":  # o celular busca pedidos de mensagem feitos no PC
-                return self._json(200, {"pedidos": pegar_pedidos_whats()})
+                return self._json(200, {"pedidos": pegar_pedidos_whats(), "config": whats_config()})
+
+            if self.path == "/whats/config":     # o celular mudou alguma configuração
+                aceitou = mudar_whats_config(dados, "celular")
+                return self._json(200, {"ok": True, "aceitou": aceitou, "config": whats_config()})
 
             if self.path == "/whats/resultado":
                 resultado_pedido_whats(dados)
@@ -1254,6 +1260,73 @@ def celular_online():
     return time.time() - ultimo_contato_celular[0] < 20
 
 
+# ---- configurações do leitor de WhatsApp (as mesmas do celular, sincronizadas) e mensagens recebidas
+WHATS_CFG_ARQ = os.path.join(_BASE, "whatsapp_config.json")
+WHATS_LOG_ARQ = os.path.join(_BASE, "whatsapp_mensagens.json")
+WHATS_CFG_PADRAO = {"ativo": True, "desde": "importante", "falar_urgentes": True, "avisar_pc": True,
+                    "sempre": "", "atualizado": 0}
+_whats_cfg = dict(WHATS_CFG_PADRAO)
+whats_log = []                 # mensagens que o celular mandou: {contato, texto, nivel, resumo, hora}
+_trava_whats = threading.Lock()
+
+
+def carregar_whats():
+    try:
+        with open(WHATS_CFG_ARQ, encoding="utf-8") as f:
+            _whats_cfg.update(json.load(f))
+    except Exception:
+        pass
+    try:
+        with open(WHATS_LOG_ARQ, encoding="utf-8") as f:
+            whats_log[:] = json.load(f)[:200]
+    except Exception:
+        pass
+
+
+def whats_config():
+    with _trava_whats:
+        return dict(_whats_cfg)
+
+
+def mudar_whats_config(novos, de_onde="pc"):
+    """Muda as configurações. Do PC: vale sempre. Do celular: só se for mais nova."""
+    with _trava_whats:
+        quando = int(novos.get("atualizado") or 0)
+        if de_onde == "celular" and quando <= int(_whats_cfg.get("atualizado") or 0):
+            return False
+        for k in ("ativo", "falar_urgentes", "avisar_pc"):
+            if k in novos:
+                _whats_cfg[k] = bool(novos[k])
+        if novos.get("desde") in ("urgente", "importante", "normal"):
+            _whats_cfg["desde"] = novos["desde"]
+        if "sempre" in novos:
+            _whats_cfg["sempre"] = str(novos["sempre"])[:1000]
+        _whats_cfg["atualizado"] = quando if de_onde == "celular" else int(time.time() * 1000)
+        try:
+            with open(WHATS_CFG_ARQ, "w", encoding="utf-8") as f:
+                json.dump(_whats_cfg, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+    evento("whats_config")
+    return True
+
+
+def registrar_mensagem_whats(d):
+    m = {"contato": str(d.get("contato", ""))[:80], "texto": str(d.get("texto", ""))[:1000],
+         "nivel": str(d.get("nivel", "normal")), "resumo": str(d.get("resumo", ""))[:140],
+         "hora": time.strftime("%d/%m %H:%M")}
+    with _trava_whats:
+        whats_log.insert(0, m)
+        del whats_log[200:]
+        try:
+            with open(WHATS_LOG_ARQ, "w", encoding="utf-8") as f:
+                json.dump(whats_log, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+    evento("whats_log")
+    return m
+
+
 def pegar_pedidos_whats():
     """Chamado pelo celular: entrega os pedidos novos."""
     ultimo_contato_celular[0] = time.time()
@@ -1558,6 +1631,7 @@ def checar_ollama():
 
 def main():
     carregar_dados()
+    carregar_whats()
     print("=" * 52)
     print("  J.A.R.V.I.S. — iniciando")
     print("=" * 52)

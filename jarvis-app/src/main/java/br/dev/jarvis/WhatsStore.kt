@@ -27,23 +27,55 @@ data class MsgWhats(
 object WhatsStore {
     private fun sp(c: Context) = c.getSharedPreferences("whats", Context.MODE_PRIVATE)
 
-    // ---------- configurações ----------
+    // ---------- configurações (sincronizadas com a página WhatsApp do PC) ----------
     fun ativo(c: Context) = sp(c).getBoolean("ativo", true)
-    fun setAtivo(c: Context, v: Boolean) = sp(c).edit().putBoolean("ativo", v).apply()
+    fun setAtivo(c: Context, v: Boolean) { sp(c).edit().putBoolean("ativo", v).apply(); mudou(c) }
 
     /** A partir de qual nível ele avisa: "urgente", "importante" ou "normal". */
     fun avisarDesde(c: Context): String = sp(c).getString("desde", "importante") ?: "importante"
-    fun setAvisarDesde(c: Context, v: String) = sp(c).edit().putString("desde", v).apply()
+    fun setAvisarDesde(c: Context, v: String) { sp(c).edit().putString("desde", v).apply(); mudou(c) }
 
     fun falarUrgentes(c: Context) = sp(c).getBoolean("falar_urgentes", true)
-    fun setFalarUrgentes(c: Context, v: Boolean) = sp(c).edit().putBoolean("falar_urgentes", v).apply()
+    fun setFalarUrgentes(c: Context, v: Boolean) { sp(c).edit().putBoolean("falar_urgentes", v).apply(); mudou(c) }
 
     fun avisarNoPc(c: Context) = sp(c).getBoolean("avisar_pc", true)
-    fun setAvisarNoPc(c: Context, v: Boolean) = sp(c).edit().putBoolean("avisar_pc", v).apply()
+    fun setAvisarNoPc(c: Context, v: Boolean) { sp(c).edit().putBoolean("avisar_pc", v).apply(); mudou(c) }
 
     /** Contatos (nomes ou números) que ele SEMPRE lê em voz alta. */
     fun sempreLer(c: Context): String = sp(c).getString("sempre", "") ?: ""
-    fun setSempreLer(c: Context, v: String) = sp(c).edit().putString("sempre", v).apply()
+    fun setSempreLer(c: Context, v: String) { sp(c).edit().putString("sempre", v).apply(); mudou(c) }
+
+    private fun configJson(c: Context) = JSONObject()
+        .put("ativo", ativo(c)).put("desde", avisarDesde(c)).put("falar_urgentes", falarUrgentes(c))
+        .put("avisar_pc", avisarNoPc(c)).put("sempre", sempreLer(c)).put("atualizado", sp(c).getLong("cfg_quando", 0L))
+
+    /** Mudou aqui no celular: marca a hora e manda pro PC. */
+    private fun mudou(c: Context) {
+        sp(c).edit().putLong("cfg_quando", System.currentTimeMillis()).apply()
+        if (Cfg.pc(c).isBlank()) return
+        val j = configJson(c)
+        Thread { try { Brain.mandarWhatsConfig(c, j) } catch (_: Throwable) {} }.start()
+    }
+
+    /** Veio do PC: aplica se for mais nova do que a daqui. */
+    fun aplicarDoPc(c: Context, j: JSONObject) {
+        val quando = j.optLong("atualizado", 0L)
+        val local = sp(c).getLong("cfg_quando", 0L)
+        if (quando <= local) {
+            // a daqui é mais nova e o PC ainda não sabe (ex.: mudou com o PC desligado): manda
+            if (local > quando) Thread { try { Brain.mandarWhatsConfig(c, configJson(c)) } catch (_: Throwable) {} }.start()
+            return
+        }
+        sp(c).edit()
+            .putBoolean("ativo", j.optBoolean("ativo", true))
+            .putString("desde", j.optString("desde", "importante"))
+            .putBoolean("falar_urgentes", j.optBoolean("falar_urgentes", true))
+            .putBoolean("avisar_pc", j.optBoolean("avisar_pc", true))
+            .putString("sempre", j.optString("sempre", ""))
+            .putLong("cfg_quando", quando)
+            .apply()
+        ouvintes.toList().forEach { runCatching { it() } }
+    }
 
     fun ehSempreLer(c: Context, contato: String): Boolean =
         sempreLer(c).split(",", "\n").map { it.trim() }.filter { it.isNotEmpty() }.any { combina(it, contato) }

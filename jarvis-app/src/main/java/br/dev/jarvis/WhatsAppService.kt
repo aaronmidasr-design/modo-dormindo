@@ -42,9 +42,11 @@ class WhatsAppService : NotificationListenerService() {
     private fun buscarPedidos() {
         while (conectado) {
             try {
-                if (Cfg.pc(this).isNotBlank() && WhatsStore.ativo(this)) {
-                    val arr = Brain.pedidosWhats(this)
-                    for (i in 0 until arr.length()) executarPedido(arr.getJSONObject(i))
+                if (Cfg.pc(this).isNotBlank()) {
+                    val r = Brain.pedidosWhats(this)
+                    r.optJSONObject("config")?.let { WhatsStore.aplicarDoPc(this, it) }
+                    val arr = r.optJSONArray("pedidos")
+                    if (arr != null) for (i in 0 until arr.length()) executarPedido(arr.getJSONObject(i))
                 }
             } catch (_: Throwable) {}
             Thread.sleep(3000)
@@ -167,8 +169,8 @@ class WhatsAppService : NotificationListenerService() {
             else -> null
         }
         val mostrarNoPc = avisa && WhatsStore.avisarNoPc(this)
-        if ((mostrarNoPc || fala != null) && Cfg.pc(this).isNotBlank()) {
-            try { Brain.avisarPc(this, m, fala) } catch (_: Throwable) {}
+        if (Cfg.pc(this).isNotBlank()) {      // toda mensagem vai pra lista do PC
+            try { Brain.avisarPc(this, m, fala, mostrarNoPc) } catch (_: Throwable) {}
         }
     }
 

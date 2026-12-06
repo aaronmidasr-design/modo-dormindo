@@ -11,6 +11,7 @@ Janela do JARVIS no PC — visual no estilo do Claude/ChatGPT.
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -233,6 +234,7 @@ class Janela:
         self.ent = None
         self.respondendo_ctx = None
         J.carregar_dados()
+        J.carregar_whats()
         self.view = ("chat", J.conversa_recente("geral"))
 
         root.title("Jarvis")
@@ -312,6 +314,8 @@ class Janela:
             self._montar_projetos()
         elif tipo == "projeto":
             self._montar_projeto(self.view[1], self.view[2] if len(self.view) > 2 else None)
+        elif tipo == "whats":
+            self._montar_whats()
         self.principal.pack(side="left", fill="both", expand=True)   # mostra pronto
         if antigo is not None:
             antigo.destroy()
@@ -350,6 +354,7 @@ class Janela:
 
         item("＋   Nova conversa", self.nova_conversa)
         self.item_proj = item("📁   Projetos", lambda: self.ir("projetos"), self.view[0] in ("projetos", "projeto"))
+        self.item_whats = item("💬   WhatsApp", lambda: self.ir("whats"), self.view[0] == "whats")
 
         tk.Label(L, text="Recentes", font=self.f_peq, fg=T["fraco"], bg=T["lateral"], anchor="w").pack(
             fill="x", padx=20, pady=(16, 4))
@@ -372,9 +377,10 @@ class Janela:
 
     def _atualizar_lateral(self):
         T = self.T
-        ativo = self.view[0] in ("projetos", "projeto")
-        self.item_proj.cor_base = T["lateral_sel"] if ativo else T["lateral"]
-        self.item_proj.configure(bg=self.item_proj.cor_base)
+        for it, ativo in ((self.item_proj, self.view[0] in ("projetos", "projeto")),
+                          (self.item_whats, self.view[0] == "whats")):
+            it.cor_base = T["lateral_sel"] if ativo else T["lateral"]
+            it.configure(bg=it.cor_base)
         self._preencher_recentes()
 
     def _preencher_recentes(self):
@@ -1034,6 +1040,108 @@ class Janela:
         x, y = self.root.winfo_pointerxy()
         m.tk_popup(x, y)
 
+    # ================================================= WhatsApp
+    def _interruptor(self, pai, valor, ao_mudar, fundo):
+        T = self.T
+        c = tk.Canvas(pai, width=40, height=22, bg=fundo, highlightthickness=0, cursor="hand2")
+        cor = T["ok"] if valor else T["borda"]
+        retangulo_redondo(c, 1, 1, 39, 21, 10, fill=cor, outline=cor)
+        x = 28 if valor else 12
+        c.create_oval(x - 8, 3, x + 8, 19, fill="#FFFFFF", outline="#FFFFFF")
+        c.bind("<Button-1>", lambda e: ao_mudar(not valor))
+        return c
+
+    def _linha_config(self, pai, texto, valor, chave):
+        T = self.T
+        l = tk.Frame(pai, bg=T["painel"])
+        l.pack(fill="x", pady=5)
+        tk.Label(l, text=texto, font=self.f_txt, fg=T["texto"], bg=T["painel"], anchor="w").pack(side="left")
+        self._interruptor(l, valor, lambda v: (J.mudar_whats_config({chave: v}), self._remontar_mantendo_rolagem()),
+                          T["painel"]).pack(side="right")
+
+    def _montar_whats(self):
+        T = self.T
+        self._barra_topo([], "WhatsApp", [("✉ Nova mensagem", lambda: self._whats_digitado("", None))])
+        col = self._area(self.principal)
+        cfg = J.whats_config()
+
+        on = J.celular_online()
+        tk.Label(col, text="📱  Celular conectado" if on else
+                 "📱  Celular desconectado — abra o app Jarvis no celular (leitor de WhatsApp ligado e PC configurado)",
+                 font=self.f_peq, fg=T["ok"] if on else T["fraco"], bg=T["bg"], anchor="w", justify="left",
+                 wraplength=self._largura_coluna()).pack(fill="x", pady=(10, 8))
+
+        caixa = Redondo(col, T["bg"], T["painel"], raio=14, pad=(18, 14), borda=T["borda"], modo="fill")
+        caixa.pack(fill="x")
+        d = caixa.dentro
+        tk.Label(d, text="CONFIGURAÇÕES (valem no celular também)", font=self.f_peq, fg=T["fraco"],
+                 bg=T["painel"], anchor="w").pack(fill="x", pady=(0, 4))
+        self._linha_config(d, "Ler as mensagens do WhatsApp", cfg["ativo"], "ativo")
+        self._linha_config(d, "Ler as urgentes em voz alta aqui no PC", cfg["falar_urgentes"], "falar_urgentes")
+        self._linha_config(d, "Mostrar avisos aqui no PC", cfg["avisar_pc"], "avisar_pc")
+
+        tk.Label(d, text="Me avisar a partir de", font=self.f_peq, fg=T["fraco"], bg=T["painel"], anchor="w").pack(
+            fill="x", pady=(10, 4))
+        niveis = tk.Frame(d, bg=T["painel"])
+        niveis.pack(fill="x")
+        for rot, v in (("🔴 Urgente", "urgente"), ("🟡 Importante", "importante"), ("⚪ Todas", "normal")):
+            sel = cfg["desde"] == v
+            self._pilula(niveis, rot, T["botao"] if sel else T["painel"], T["botao_txt"] if sel else T["texto"],
+                         lambda v=v: (J.mudar_whats_config({"desde": v}), self._remontar_mantendo_rolagem()),
+                         fundo=T["painel"]).pack(side="left", padx=(0, 6))
+
+        tk.Label(d, text="Contatos que ele SEMPRE lê em voz alta (nome como está no WhatsApp ou número, "
+                         "separados por vírgula)", font=self.f_peq, fg=T["fraco"], bg=T["painel"], anchor="w",
+                 justify="left", wraplength=self._largura_coluna() - 40).pack(fill="x", pady=(14, 4))
+        cx = Redondo(d, T["painel"], T["bg"], raio=10, pad=(10, 6), borda=T["borda"], modo="fill")
+        cx.pack(fill="x")
+        campo = tk.Text(cx.dentro, height=2, wrap="word", bd=0, bg=T["bg"], fg=T["texto"], insertbackground=T["texto"],
+                        font=self.f_txt, highlightthickness=0)
+        campo.pack(fill="x")
+        campo.insert("1.0", cfg["sempre"])
+        linha = tk.Frame(d, bg=T["painel"])
+        linha.pack(fill="x", pady=(8, 0))
+        salvo = tk.Label(linha, text="", font=self.f_peq, fg=T["ok"], bg=T["painel"])
+        salvo.pack(side="right", padx=8)
+
+        def salvar():
+            J.mudar_whats_config({"sempre": ", ".join(p.strip() for p in re.split(r"[,\n]", campo.get("1.0", "end"))
+                                                      if p.strip())})
+            salvo.configure(text="salvo ✓")
+        self._botao_texto(linha, "Salvar contatos", salvar, cheio=True).pack(side="right")
+        tk.Label(d, text="🔊 A leitura em voz alta é sempre aqui no PC; com o PC desligado o celular não lê nada.\n"
+                         "🚫 Grupos são sempre ignorados: ele não lê nem responde.",
+                 font=self.f_peq, fg=T["fraco"], bg=T["painel"], anchor="w", justify="left").pack(fill="x", pady=(12, 0))
+
+        # mensagens
+        cab = tk.Frame(col, bg=T["bg"])
+        cab.pack(fill="x", pady=(20, 6))
+        tk.Label(cab, text="MENSAGENS RECEBIDAS", font=self.f_peq, fg=T["fraco"], bg=T["bg"]).pack(side="left")
+        if not J.whats_log:
+            tk.Label(col, text="Nenhuma ainda. Quando chegar mensagem no WhatsApp do celular, aparece aqui.",
+                     font=self.f_txt, fg=T["fraco"], bg=T["bg"], anchor="w").pack(fill="x", pady=6)
+        cores = {"urgente": T["gravando"], "importante": "#E0B860", "baixo": T["borda"]}
+        for m in J.whats_log[:60]:
+            c = Redondo(col, T["bg"], T["painel"], raio=14, pad=(16, 12),
+                        borda=T["gravando"] if m["nivel"] == "urgente" else T["borda"], modo="fill")
+            c.pack(fill="x", pady=4)
+            t = tk.Frame(c.dentro, bg=T["painel"])
+            t.pack(fill="x")
+            tk.Label(t, text="●", font=self.f_txt, fg=cores.get(m["nivel"], T["fraco"]), bg=T["painel"]).pack(side="left")
+            tk.Label(t, text=m["contato"], font=self.f_txt_b, fg=T["texto"], bg=T["painel"]).pack(side="left", padx=6)
+            tk.Label(t, text=f"{m['nivel']}  ·  {m['hora']}", font=self.f_peq, fg=T["fraco"], bg=T["painel"]).pack(side="right")
+            if m.get("resumo"):
+                tk.Label(c.dentro, text=m["resumo"], font=self.f_peq, fg=T["fraco"], bg=T["painel"], anchor="w",
+                         justify="left", wraplength=self._largura_coluna() - 40).pack(fill="x", pady=(2, 0))
+            self._texto_longo(c.dentro, f"“{m['texto']}”", T["texto"], 0.9)
+            b = tk.Frame(c.dentro, bg=T["painel"])
+            b.pack(fill="x", pady=(8, 0))
+            self._pilula(b, "Responder", T["botao"], T["botao_txt"], lambda n=m["contato"]: self._whats_digitado(n, None),
+                         fundo=T["painel"]).pack(side="left")
+            self._pilula(b, "🔊 Ler", T["painel"], T["texto"],
+                         lambda m=m: threading.Thread(target=J.falar, args=(f"{m['contato']} disse: {m['texto']}", True),
+                                                      daemon=True).start(), fundo=T["painel"]).pack(side="left", padx=6)
+
     # ================================================= diálogos
     def _dialogo(self, titulo, valor="", confirmar=None, campos=None, ok=None):
         """Janela pequena no mesmo estilo.
@@ -1342,10 +1450,9 @@ class Janela:
         r = self._dialogo(f"Mandar WhatsApp pro {contato}", ok="Enviar",
                           campos=[("texto", "Mensagem (confira antes de enviar)", texto or "", True)])
         if not r or not r["texto"].strip():
-            self._desenhar("jarvis", "Beleza, não mandei.")
+            self.fila.put(("msg", {"texto": "Beleza, não mandei."}))
             return
-        self._desenhar("jarvis", f"Mandando pro {contato}…")
-        self._no_fim()
+        self.fila.put(("msg", {"texto": f"Mandando pro {contato}…"}))
 
         def trabalho():
             res = J.mandar_whatsapp(contato, r["texto"].strip())
@@ -1488,6 +1595,9 @@ class Janela:
             self._preencher_recentes()
         elif tipo == "projetos":
             if self.view[0] in ("projetos", "projeto") and not self._tem_dialogo():
+                self.root.after(100, self._remontar_mantendo_rolagem)
+        elif tipo in ("whats_config", "whats_log"):
+            if self.view[0] == "whats" and not self._tem_dialogo():
                 self.root.after(100, self._remontar_mantendo_rolagem)
         elif tipo == "erro":
             if self.view[0] == "chat":
