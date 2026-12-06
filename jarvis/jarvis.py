@@ -517,6 +517,57 @@ def contexto_prompt(ctx=None):
             f"projetos dele:\n{texto}")
 
 
+# ---------------------------- WHATSAPP (avisos) ----------------------------
+NIVEIS = ["urgente", "importante", "normal", "baixo"]
+_URGENTE = re.compile(r"(urgente|urg[eê]ncia|emerg[eê]ncia|socorro|acidente|hospital|pol[ií]cia|morreu|faleceu|"
+                      r"me liga|liga (pra mim|agora|aqui)|atende|responde (logo|r[aá]pido|agora)|t[aá] bem\?|"
+                      r"cad[eê] voc[eê]|preso|assalt|machuc|sangr|incêndio|incendio|desaparec)", re.I)
+_IMPORTANTE = re.compile(r"(pix|pagamento|pagar|boleto|dinheiro|d[ií]vida|conta|reuni[aã]o|prova|trabalho|"
+                         r"entrevista|hor[aá]rio|amanh[aã]|hoje|prazo|contrato|documento|consulta|m[eé]dico|"
+                         r"\?$|pode me|preciso|importante)", re.I)
+
+
+def classificar_por_palavras(texto):
+    t = texto.strip()
+    if _URGENTE.search(t):
+        return "urgente"
+    if _IMPORTANTE.search(t):
+        return "importante"
+    if len(t) <= 12 or re.fullmatch(r"[\W\d_kKsSjJhHaA]+", t):
+        return "baixo"
+    return "normal"
+
+
+def classificar_mensagem(contato, texto):
+    """Usa o modelo pra dizer o quão séria é uma mensagem do WhatsApp. Devolve (nível, resumo)."""
+    prompt = (
+        f"Você é o JARVIS e filtra mensagens de WhatsApp para o {NOME}. Classifique a SERIEDADE desta "
+        "mensagem e resuma em no máximo 12 palavras, em português.\n"
+        "Níveis: urgente (emergência, saúde, segurança, alguém precisa dele AGORA), "
+        "importante (dinheiro, compromisso, prazo, pergunta que precisa de resposta hoje), "
+        "normal (conversa comum), baixo (figurinha, risada, 'bom dia', spam).\n"
+        f"Contato: {contato}\nMensagem: {texto[:1500]}\n"
+        'Responda só com JSON: {"nivel": "...", "resumo": "..."}'
+    )
+    corpo = {"model": MODELO, "messages": [{"role": "user", "content": prompt}], "stream": False,
+             "format": "json", "keep_alive": "30m", "options": {"temperature": 0, "num_predict": 80}}
+    try:
+        req = urllib.request.Request(f"{OLLAMA}/api/chat", data=json.dumps(corpo).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            d = json.loads(json.loads(r.read())["message"]["content"])
+        nivel = str(d.get("nivel", "")).lower().strip()
+        resumo = str(d.get("resumo", "")).strip()[:140]
+        if nivel not in NIVEIS:
+            raise ValueError(nivel)
+        # palavras de emergência sempre sobem pra urgente (o modelo pequeno às vezes subestima)
+        if classificar_por_palavras(texto) == "urgente":
+            nivel = "urgente"
+        return nivel, resumo
+    except Exception:
+        return classificar_por_palavras(texto), ""
+
+
 # ---------------------------- TELA ----------------------------
 def print_da_tela():
     import mss
@@ -842,6 +893,15 @@ def iniciar_servidor(chave):
                 except Exception as e:
                     return self._json(400, {"erro": str(e)})
                 return self._json(200, {"ok": True, "novo_id": novo})
+
+            if self.path == "/classificar":
+                nivel, resumo = classificar_mensagem(str(dados.get("contato", ""))[:80], str(dados.get("texto", "")))
+                return self._json(200, {"nivel": nivel, "resumo": resumo})
+
+            if self.path == "/aviso_whatsapp":   # o celular avisa o PC (aparece na janela)
+                evento("whatsapp", contato=str(dados.get("contato", ""))[:80], texto=str(dados.get("texto", ""))[:500],
+                       nivel=str(dados.get("nivel", "normal")), resumo=str(dados.get("resumo", ""))[:140])
+                return self._json(200, {"ok": True})
 
             if self.path == "/nova":          # compatibilidade: conversa nova no chat
                 cid = nova_conversa(str(dados.get("lugar", "geral")))

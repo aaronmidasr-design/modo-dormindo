@@ -272,28 +272,36 @@ class Janela:
         root.after(50, self._processar_fila)
 
     # ================================================= montagem geral
-    def montar(self):
+    def montar(self, completo=False):
+        """completo=True redesenha tudo (troca de tema). Senão só a área principal,
+        montada fora da tela e trocada de uma vez — sem piscar nem travar."""
         T = self.T = TEMAS[self.tema_nome]
-        for w in self.root.winfo_children():
-            if not isinstance(w, tk.Toplevel):
-                w.destroy()
+        self.root.update_idletasks()
+        self._larg_estimada = max(300, min(self.LARGURA_MAX,
+                                           self.root.winfo_width() - self.LARGURA_LATERAL - 48))
+        if completo or getattr(self, "lateral", None) is None or not self.lateral.winfo_exists():
+            for w in self.root.winfo_children():
+                if not isinstance(w, tk.Toplevel):
+                    w.destroy()
+            self._cache_img = {}
+            self.root.configure(bg=T["bg"])
+            barra_de_titulo_escura(self.root, self.tema_nome == "escuro")
+            self.lateral = tk.Frame(self.root, bg=T["lateral"], width=self.LARGURA_LATERAL)
+            self.lateral.pack(side="left", fill="y")
+            self.lateral.pack_propagate(False)
+            self._montar_lateral()
+            antigo = None
+        else:
+            antigo = self.principal
+            self._atualizar_lateral()
         self.rotulos.clear()
         self._fotos = []
+        self._imagens_pendentes = []
         self.atual = None
         self.inicial = None
         self.cv = None
         self.ent = None
-        self.root.configure(bg=T["bg"])
-        self.root.update_idletasks()
-        barra_de_titulo_escura(self.root, self.tema_nome == "escuro")
-
-        self.lateral = tk.Frame(self.root, bg=T["lateral"], width=self.LARGURA_LATERAL)
-        self.lateral.pack(side="left", fill="y")
-        self.lateral.pack_propagate(False)
-        self.principal = tk.Frame(self.root, bg=T["bg"])
-        self.principal.pack(side="left", fill="both", expand=True)
-
-        self._montar_lateral()
+        self.principal = tk.Frame(self.root, bg=T["bg"])   # monta escondido
         tipo = self.view[0]
         J.CTX_VOZ = self.view[1] if tipo == "chat" else "geral"
         if tipo == "chat":
@@ -304,7 +312,12 @@ class Janela:
             self._montar_projetos()
         elif tipo == "projeto":
             self._montar_projeto(self.view[1], self.view[2] if len(self.view) > 2 else None)
+        self.principal.pack(side="left", fill="both", expand=True)   # mostra pronto
+        if antigo is not None:
+            antigo.destroy()
         self._status(self.status_txt)
+        if self._imagens_pendentes:
+            self.root.after(15, self._carregar_imagens)
 
     def ir(self, *view):
         self.view = view
@@ -331,11 +344,12 @@ class Janela:
             b.pack(fill="x", padx=8, pady=1)
             b.bind("<Button-1>", lambda e: acao())
             b.bind("<Enter>", lambda e: b.configure(bg=T["lateral_sel"]))
-            b.bind("<Leave>", lambda e: b.configure(bg=cor))
+            b.bind("<Leave>", lambda e: b.configure(bg=b.cor_base))
+            b.cor_base = cor
             return b
 
         item("＋   Nova conversa", self.nova_conversa)
-        item("📁   Projetos", lambda: self.ir("projetos"), self.view[0] in ("projetos", "projeto"))
+        self.item_proj = item("📁   Projetos", lambda: self.ir("projetos"), self.view[0] in ("projetos", "projeto"))
 
         tk.Label(L, text="Recentes", font=self.f_peq, fg=T["fraco"], bg=T["lateral"], anchor="w").pack(
             fill="x", padx=20, pady=(16, 4))
@@ -354,6 +368,13 @@ class Janela:
         win = self.side_cv.create_window(0, 0, anchor="nw", window=self.lista_lat)
         self.side_cv.bind("<Configure>", lambda e: self.side_cv.itemconfigure(win, width=e.width))
         self.lista_lat.bind("<Configure>", lambda e: self.side_cv.configure(scrollregion=self.side_cv.bbox("all")))
+        self._preencher_recentes()
+
+    def _atualizar_lateral(self):
+        T = self.T
+        ativo = self.view[0] in ("projetos", "projeto")
+        self.item_proj.cor_base = T["lateral_sel"] if ativo else T["lateral"]
+        self.item_proj.configure(bg=self.item_proj.cor_base)
         self._preencher_recentes()
 
     def _preencher_recentes(self):
@@ -411,9 +432,8 @@ class Janela:
 
     def _largura_coluna(self):
         w = self.cv.winfo_width() if self.cv is not None else 1
-        if w <= 1:   # ainda não foi desenhado: estima pela janela
-            self.root.update_idletasks()
-            w = self.root.winfo_width() - self.LARGURA_LATERAL
+        if w <= 1:   # ainda não foi desenhado: usa a estimativa feita no montar()
+            return getattr(self, "_larg_estimada", 600)
         return max(300, min(self.LARGURA_MAX, w - 48))
 
     def _rolar(self, e, direcao=None):
@@ -687,7 +707,16 @@ class Janela:
                          resumo[:200] + ("…" if len(resumo) > 200 else ""), logo=self._logo_projeto(p, 64))
 
     def _logo_projeto(self, p, tam):
-        """Logo do projeto (ou um quadrado com a inicial)."""
+        """Logo do projeto (ou um quadrado com a inicial). Fica guardada depois da 1ª vez."""
+        chave = ("logo", p.get("logo") or p["nome"][:1], tam)
+        if chave in self._cache_img:
+            return self._cache_img[chave]
+        foto = self._gerar_logo(p, tam)
+        if foto is not None:
+            self._cache_img[chave] = foto
+        return foto
+
+    def _gerar_logo(self, p, tam):
         T = self.T
         from PIL import Image, ImageTk, ImageDraw
         c = J.caminho_arquivo(p["logo"]) if p.get("logo") else None
@@ -924,13 +953,20 @@ class Janela:
             caminho = J.caminho_arquivo(b["arquivo"])
             if caminho:
                 try:
-                    from PIL import Image, ImageTk
-                    im = Image.open(caminho)
-                    larg = min(self._largura_coluna() - 40, im.width)
-                    im = im.resize((int(larg), int(im.height * larg / im.width)), Image.LANCZOS)
-                    foto = ImageTk.PhotoImage(im)
-                    self._fotos.append(foto)
-                    li = tk.Label(d, image=foto, bg=T["painel"], cursor="hand2")
+                    from PIL import Image
+                    larg_max = self._largura_coluna() - 40
+                    chave = ("img", caminho, larg_max)
+                    if chave in self._cache_img:
+                        foto = self._cache_img[chave]
+                        li = tk.Label(d, image=foto, bg=T["painel"], cursor="hand2")
+                    else:
+                        with Image.open(caminho) as im:          # só lê o tamanho (rápido)
+                            w0, h0 = im.size
+                        larg = min(larg_max, w0)
+                        alt = int(h0 * larg / w0)
+                        li = tk.Label(d, bg=T["bg"], cursor="hand2", width=larg, height=alt,
+                                      image=self._vazio())
+                        self._imagens_pendentes.append((li, caminho, larg, alt, chave))
                     li.pack(anchor="w", pady=(4, 4))
                     li.bind("<Button-1>", lambda e, c=caminho: self._abrir(c))
                 except Exception as e:
@@ -945,6 +981,36 @@ class Janela:
                          fg="#4FA3F7", bg=T["painel"], cursor="hand2", anchor="w")
             u.pack(fill="x", pady=(6, 0))
             u.bind("<Button-1>", lambda e, url=b["url"]: self._abrir(url))
+
+    def _vazio(self):
+        if not hasattr(self, "_img_vazia"):
+            self._img_vazia = tk.PhotoImage(width=1, height=1)
+        return self._img_vazia
+
+    def _carregar_imagens(self):
+        """Redimensiona as imagens numa thread e só coloca na tela no fim (a janela não congela)."""
+        pendentes, self._imagens_pendentes = self._imagens_pendentes, []
+
+        def trabalho():
+            from PIL import Image
+            for li, caminho, larg, alt, chave in pendentes:
+                try:
+                    with Image.open(caminho) as im:
+                        im.draft("RGB", (larg, alt))
+                        pronta = im.convert("RGB").resize((larg, alt), Image.LANCZOS)
+                except Exception:
+                    continue
+                self.fila.put(("_imagem", {"li": li, "img": pronta, "chave": chave}))
+
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _aplicar_imagem(self, d):
+        from PIL import ImageTk
+        foto = ImageTk.PhotoImage(d["img"])
+        self._cache_img[d["chave"]] = foto
+        li = d["li"]
+        if li.winfo_exists():
+            li.configure(image=foto, bg=self.T["painel"])
 
     def _abrir(self, alvo):
         try:
@@ -1206,7 +1272,7 @@ class Janela:
         self.tema_nome = "claro" if self.tema_nome == "escuro" else "escuro"
         self.cfg["tema"] = self.tema_nome
         salvar_config(self.cfg)
-        self.montar()
+        self.montar(completo=True)
 
     def alternar_voz(self):
         J.FALAR = not J.FALAR
@@ -1278,7 +1344,32 @@ class Janela:
             pass
         self.root.after(40, self._processar_fila)
 
+    def _aviso(self, d):
+        """Cartão no canto da janela com a mensagem do WhatsApp (some sozinho)."""
+        T = self.T
+        cores = {"urgente": T["gravando"], "importante": T["alerta"] if "alerta" in T else "#E0B860"}
+        cor = cores.get(d.get("nivel"), T["fraco"])
+        r = Redondo(self.root, T["bg"], T["painel"], raio=14, pad=(16, 12), borda=cor)
+        topo = tk.Frame(r.dentro, bg=T["painel"])
+        topo.pack(fill="x")
+        tk.Label(topo, text=f"💬 WhatsApp · {d.get('nivel', '').upper()}", font=self.f_peq, fg=cor,
+                 bg=T["painel"]).pack(side="left")
+        x = tk.Label(topo, text="✕", font=self.f_peq, fg=T["fraco"], bg=T["painel"], cursor="hand2")
+        x.pack(side="right", padx=(12, 0))
+        x.bind("<Button-1>", lambda e: r.destroy())
+        tk.Label(r.dentro, text=d.get("contato", ""), font=self.f_txt_b, fg=T["texto"], bg=T["painel"],
+                 anchor="w").pack(fill="x", pady=(4, 0))
+        tk.Label(r.dentro, text=d.get("resumo") or d.get("texto", ""), font=self.f_txt, fg=T["texto"],
+                 bg=T["painel"], anchor="w", justify="left", wraplength=320).pack(fill="x")
+        avisos = [w for w in self.root.place_slaves() if isinstance(w, Redondo)]
+        r.place(relx=1.0, rely=1.0, x=-20, y=-20 - 110 * len(avisos), anchor="se")
+        self.root.after(12000 if d.get("nivel") == "urgente" else 7000, lambda: r.winfo_exists() and r.destroy())
+
     def _tratar(self, tipo, d):
+        if tipo == "_imagem":
+            return self._aplicar_imagem(d)
+        if tipo == "whatsapp":
+            return self._aviso(d)
         ctx = d.get("ctx")
         if tipo == "inicio":
             self.respondendo_ctx = ctx

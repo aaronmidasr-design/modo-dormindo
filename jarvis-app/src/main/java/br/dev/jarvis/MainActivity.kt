@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private var ocupado = false
     private var limparNaProxima = false
     private val ui = Handler(Looper.getMainLooper())
+    private lateinit var envio: EnvioWhats
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun dpf(v: Int) = v * resources.displayMetrics.density
@@ -81,6 +82,7 @@ class MainActivity : Activity() {
         root.addView(compositor())
 
         setContentView(root)
+        envio = EnvioWhats(this, T.escuro)
         carregarLocal()
         redesenharTudo()
 
@@ -186,6 +188,7 @@ class MainActivity : Activity() {
         }
         nomes.addView(status)
         barra.addView(nomes, LinearLayout.LayoutParams(0, -2, 1f))
+        barra.addView(botaoTopo("💬") { startActivity(Intent(this, WhatsAppActivity::class.java)) })
         barra.addView(botaoTopo("📁") { startActivity(Intent(this, ProjetosActivity::class.java)) })
         barra.addView(botaoTopo("☰") { mostrarConversas() })
         barra.addView(botaoTopo("＋") { limparConversa() })
@@ -195,10 +198,10 @@ class MainActivity : Activity() {
 
     private fun botaoTopo(t: String, acao: () -> Unit) = TextView(this).apply {
         text = t
-        textSize = if (t == "📁") 17f else 20f
+        textSize = if (t == "📁" || t == "💬") 17f else 20f
         gravity = Gravity.CENTER
         setTextColor(T.texto)
-        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(44))
         background = redondo(Color.TRANSPARENT, 22)
         setOnClickListener { acao() }
     }
@@ -384,6 +387,19 @@ class MainActivity : Activity() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
         tts?.stop()
         minhaMensagem(texto)
+
+        // "Jarvis, manda mensagem pro Fulano ..." → fluxo de mandar WhatsApp
+        EnvioWhats.entender(texto)?.let { (quem, msg) ->
+            val r = when {
+                quem.isBlank() -> "Beleza. Pra quem?"
+                msg == null -> "Beleza, o que você quer mandar pro $quem?"
+                else -> "Confere o texto pro $quem antes de eu mandar."
+            }
+            respostaJarvis(r)
+            envio.iniciar(quem.ifBlank { null }, msg)
+            return
+        }
+
         val resp = respostaJarvis("pensando", fraco = true)
         val anim = animarPontos(resp, "pensando")
         setOcupado(true)
@@ -466,6 +482,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (envio.resultado(requestCode, resultCode, data)) return
         if (requestCode == 42 && resultCode == RESULT_OK) {
             val fala = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
             if (!fala.isNullOrBlank()) enviar(fala)
@@ -612,7 +629,14 @@ class MainActivity : Activity() {
         btnMic.alpha = if (v) 0.35f else 1f
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        envio.permissao(requestCode, grantResults.isNotEmpty() &&
+            grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+
     override fun onDestroy() {
+        envio.fechar()
         tts?.shutdown()
         super.onDestroy()
     }

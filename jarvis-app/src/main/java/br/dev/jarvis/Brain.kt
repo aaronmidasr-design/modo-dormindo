@@ -113,6 +113,17 @@ object Brain {
 
     fun acaoConversa(c: Context, dados: JSONObject) = postPc(c, "/conversas", dados)
 
+    /** Pede pro PC classificar a seriedade de uma mensagem. (nível, resumo) */
+    fun classificar(c: Context, contato: String, texto: String): Pair<String, String> {
+        val r = postPc(c, "/classificar", JSONObject().put("contato", contato).put("texto", texto), 30_000)
+        return r.optString("nivel", "normal") to r.optString("resumo")
+    }
+
+    fun avisarPc(c: Context, m: MsgWhats) {
+        postPc(c, "/aviso_whatsapp", JSONObject().put("contato", m.contato).put("texto", m.texto)
+            .put("nivel", m.nivel).put("resumo", m.resumo), 8_000)
+    }
+
     // ---------------- projetos (guardados no PC) ----------------
 
     fun projetos(c: Context): JSONObject = getPc(c, "/projetos")
