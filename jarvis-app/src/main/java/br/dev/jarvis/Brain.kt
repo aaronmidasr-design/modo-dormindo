@@ -15,7 +15,7 @@ object Cfg {
     private fun sp(c: Context) = c.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
 
     fun pc(c: Context): String = sp(c).getString("pc", "") ?: ""
-    fun chave(c: Context): String = sp(c).getString("chave", "") ?: ""
+    fun chave(c: Context): String = (sp(c).getString("chave", "") ?: "").trim().lowercase()
     fun pocketUrl(c: Context): String = sp(c).getString("pocket", "http://127.0.0.1:8080") ?: ""
     fun pocketChave(c: Context): String = sp(c).getString("pocket_chave", "") ?: ""
     fun nome(c: Context): String {

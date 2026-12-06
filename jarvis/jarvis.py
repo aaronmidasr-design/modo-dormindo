@@ -839,7 +839,9 @@ def iniciar_servidor(chave):
             self.wfile.write(b)
 
         def _autorizado(self):
-            return secrets.compare_digest(self.headers.get("X-Chave", ""), chave)
+            # ignora maiúscula/minúscula e espaços (o teclado do celular costuma mudar a 1ª letra)
+            recebida = (self.headers.get("X-Chave", "") or "").strip().lower()
+            return secrets.compare_digest(recebida.encode(), chave.strip().lower().encode())
 
         def _ler_json(self):
             n = int(self.headers.get("Content-Length", "0"))

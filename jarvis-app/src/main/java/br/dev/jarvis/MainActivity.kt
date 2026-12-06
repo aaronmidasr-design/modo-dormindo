@@ -626,7 +626,14 @@ class MainActivity : Activity() {
             box.addView(TextView(this).apply {
                 text = rotulo; textSize = 13f; setPadding(0, dp(12), 0, 0)
             })
-            return EditText(this).apply { setText(valor); hint = dica; setSingleLine() }.also { box.addView(it) }
+            return EditText(this).apply {
+                setText(valor); hint = dica; setSingleLine()
+                if (rotulo.contains("chave", true) || rotulo.contains("Endereço")) {
+                    // sem maiúscula automática nem corretor (senão a chave muda sozinha)
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+                        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                }
+            }.also { box.addView(it) }
         }
         val nome = campo("Como o Jarvis te chama", Cfg.nome(this), "Aaron")
         val pc = campo("Endereço do PC (aparece na janela do Jarvis)", Cfg.pc(this), "192.168.0.10:8765")
