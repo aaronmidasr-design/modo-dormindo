@@ -1254,9 +1254,33 @@ _CMD_SO = re.compile(r"^(?:jarvis[,!.]?\s+)?(?:eu\s+)?(?:quero\s+|queria\s+)?(?:
                      r"(?:mensagem|msg|zap|whats|whatsapp)(?:\s+de\s+texto)?(?:\s+no\s+(?:zap|whats|whatsapp))?$", re.I)
 
 
+_SUFIXO_WHATS = re.compile(r"\s+(?:no|pelo|via|por|pelo app do)\s+(?:zap|zapzap|whats|whatsapp|wpp|whatsap)\b", re.I)
+_CORRIGE = re.compile(r"^(?:jarvis[,!.]?\s+)?(?:tente|tenta|tenta de novo|tenta com o|tenta com a|tenta com|tenta pro|tenta pra|"
+                      r"[ée] pro|[ée] pra|[ée] o|[ée] a|o nome [ée]|o contato [ée]|[ée]|manda pro|manda pra|pro|pra)\s+(.+)$", re.I)
+envio_falho = {"texto": None, "quando": 0.0}    # pra "tenta Fulano" logo depois de não achar o contato
+
+
+def _limpar_contato(c):
+    c = _SUFIXO_WHATS.sub("", c or "").strip(" .,!?\"'“”")
+    c = re.sub(r"^(?:o|a|meu|minha|contato)\s+(?=\S)", "", c, flags=re.I) if len(c.split()) > 1 else c
+    return c
+
+
 def entender_envio(frase):
     """'manda mensagem pro Passa Fome dizendo eae' -> ('Passa Fome', 'eae'); ('X', None) se faltar o texto;
     ('', None) se faltar tudo; None se não é pedido de mandar mensagem."""
+    r = _entender_envio(frase)
+    if r is not None:
+        return _limpar_contato(r[0]), r[1]
+    # "tente Passa Fome" logo depois de eu não achar o contato: tenta de novo com a mesma mensagem
+    if envio_falho["texto"] and time.time() - envio_falho["quando"] < 300:
+        m = _CORRIGE.match(frase.strip().rstrip(".!"))
+        if m and len(m.group(1).split()) <= 4 and "?" not in m.group(1):
+            return _limpar_contato(m.group(1)), envio_falho["texto"]
+    return None
+
+
+def _entender_envio(frase):
     f = frase.strip().rstrip(".!")
     if _CMD_SO.match(f):
         return "", None
@@ -1385,10 +1409,16 @@ def mandar_whatsapp(contato, texto):
     with _trava_pedidos:
         pedidos_whats.pop(pid, None)
     if p["estado"] == "enviado":
+        envio_falho["texto"] = None
         return f"Mandei pro {p.get('nome') or contato}."
     if p["estado"] == "sem_conversa" and p.get("numero"):
+        envio_falho["texto"] = None
         return abrir_whatsapp_no_pc(p["numero"], texto, p.get("nome") or contato)
-    return p.get("erro") or f"Não consegui mandar pro {contato}."
+    erro = p.get("erro") or f"Não consegui mandar pro {contato}."
+    if "achei" in erro.lower():
+        envio_falho.update(texto=texto, quando=time.time())
+        erro += " Se o nome na agenda for outro, me diz \"tenta Fulano\" que eu mando a mesma mensagem."
+    return erro
 
 
 def abrir_whatsapp_no_pc(numero, texto, nome):

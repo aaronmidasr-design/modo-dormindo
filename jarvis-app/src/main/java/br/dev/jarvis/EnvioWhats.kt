@@ -196,7 +196,14 @@ class EnvioWhats(private val a: Activity, private val escuro: Boolean) {
             "^(?:jarvis[,!]?\\s+)?(?:eu\\s+)?(?:quero\\s+|queria\\s+)?(?:mandar|enviar|escrever)\\s+(?:uma\\s+)?" +
                 "(?:mensagem|msg|zap|whats|whatsapp)(?:\\s+no\\s+(?:zap|whats|whatsapp))?$", RegexOption.IGNORE_CASE)
 
-        fun entender(frase: String): Pair<String, String?>? {
+        private val SUFIXO = Regex("\\s+(?:no|pelo|via|por)\\s+(?:zap|zapzap|whats|whatsapp|wpp|whatsap)\\b", RegexOption.IGNORE_CASE)
+
+        private fun limpar(c: String) = c.replace(SUFIXO, "").trim(' ', '.', ',', '!', '?', '"')
+
+        fun entender(frase: String): Pair<String, String?>? =
+            entender0(frase)?.let { limpar(it.first) to it.second }
+
+        private fun entender0(frase: String): Pair<String, String?>? {
             val f = frase.trim().trimEnd('.', '!')
             if (CMD_SO.matches(f)) return "" to null          // "quero mandar uma mensagem" → pergunta pra quem
             val m = CMD.find(f)
