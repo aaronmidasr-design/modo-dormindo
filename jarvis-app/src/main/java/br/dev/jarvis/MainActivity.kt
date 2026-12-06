@@ -3,134 +3,329 @@ package br.dev.jarvis
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.view.inputmethod.EditorInfo
-import android.widget.Button
-import android.widget.CheckBox
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Calendar
 import java.util.Locale
 
 class MainActivity : Activity() {
 
-    private val bg = Color.parseColor("#0B1220")
-    private val ciano = Color.parseColor("#27D3F5")
+    /** Cores no estilo do app do Claude. */
+    private class Tema(escuro: Boolean) {
+        val bg = cor(if (escuro) "#262624" else "#FAF9F5")
+        val painel = cor(if (escuro) "#30302E" else "#FFFFFF")
+        val bolha = cor(if (escuro) "#141413" else "#F0EEE6")
+        val borda = cor(if (escuro) "#3E3E38" else "#E3E0D5")
+        val texto = cor(if (escuro) "#FAF9F5" else "#141413")
+        val fraco = cor(if (escuro) "#A6A39A" else "#73726C")
+        val chipOn = cor(if (escuro) "#3B3B36" else "#F0EEE6")
+        val botao = cor(if (escuro) "#FAF9F5" else "#141413")
+        val botaoTxt = cor(if (escuro) "#262624" else "#FAF9F5")
+        val ok = cor(if (escuro) "#7DBE8A" else "#3F8F55")
+        val alerta = cor(if (escuro) "#E0B860" else "#A77B12")
+        val erro = cor(if (escuro) "#E5715E" else "#C4452D")
+        val gravando = cor("#E5484D")
+        val escuro = escuro
 
+        companion object { fun cor(h: String) = Color.parseColor(h) }
+    }
+
+    private lateinit var T: Tema
     private lateinit var lista: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var status: TextView
-    private lateinit var btnEnviar: Button
-    private lateinit var btnMic: Button
+    private lateinit var btnEnviar: TextView
+    private lateinit var btnMic: TextView
+    private lateinit var chipVoz: TextView
+    private lateinit var chipTela: TextView
+    private lateinit var chipWeb: TextView
+    private var inicial: View? = null
     private var tts: TextToSpeech? = null
     private var ttsOk = false
     private var ocupado = false
     private var limparNaProxima = false
+    private val ui = Handler(Looper.getMainLooper())
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dpf(v: Int) = v * resources.displayMetrics.density
+
+    private fun redondo(cor: Int, raio: Int, borda: Int? = null) = GradientDrawable().apply {
+        cornerRadius = dpf(raio)
+        setColor(cor)
+        if (borda != null) setStroke(dp(1), borda)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = bg
+        val noturno = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        T = Tema(noturno)
+        pintarBarras()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bg)
+            setBackgroundColor(T.bg)
         }
+        root.addView(topo())
 
-        // ---- topo ----
-        val topo = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(8), dp(6))
-        }
-        val titulos = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titulos.addView(TextView(this).apply {
-            text = "J.A.R.V.I.S."
-            textSize = 22f
-            letterSpacing = 0.15f
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(ciano)
-        })
-        status = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#7C8BA8"))
-            text = "toque em ⚙ pra conectar no PC"
-        }
-        titulos.addView(status)
-        topo.addView(titulos, LinearLayout.LayoutParams(0, -2, 1f))
-        topo.addView(iconBtn("🧹") { limparConversa() })
-        topo.addView(iconBtn("⚙") { abrirConfig() })
-        root.addView(topo)
-
-        // ---- opções rápidas ----
-        val opcoes = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(12), 0, dp(12), dp(4))
-        }
-        opcoes.addView(check("Ver tela do PC", Cfg.verTela(this)) { Cfg.setVerTela(this, it) })
-        opcoes.addView(check("Falar respostas", Cfg.falar(this)) {
-            Cfg.setFalar(this, it); if (!it) tts?.stop()
-        })
-        root.addView(opcoes)
-
-        // ---- mensagens ----
         lista = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(16), dp(4), dp(16), dp(16))
         }
-        scroll = ScrollView(this).apply { addView(lista) }
+        scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(lista)
+        }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        // ---- barra de digitar ----
-        val barra = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(10))
-        }
-        btnMic = roundBtn("🎤") { ouvir() }
-        barra.addView(btnMic)
-        input = EditText(this).apply {
-            hint = "Fale com o Jarvis..."
-            setHintTextColor(Color.parseColor("#5B6987"))
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(22).toFloat(); setColor(Color.parseColor("#16213A"))
-            }
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            maxLines = 4
-            imeOptions = EditorInfo.IME_ACTION_SEND
-        }
-        barra.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply {
-            marginStart = dp(6); marginEnd = dp(6)
-        })
-        btnEnviar = roundBtn("➤") { enviar(input.text.toString()) }
-        barra.addView(btnEnviar)
-        root.addView(barra)
+        root.addView(compositor())
 
         setContentView(root)
+        mostrarTelaInicial()
 
         tts = TextToSpeech(this) { st ->
             ttsOk = st == TextToSpeech.SUCCESS
             if (ttsOk) tts?.language = Locale("pt", "BR")
         }
 
-        bolha("Olá! Sou o Jarvis. Configure o endereço do PC no ⚙ e pode falar comigo pelo 🎤 ou digitando.", false)
         if (Cfg.pc(this).isBlank()) abrirConfig() else testarConexao()
     }
+
+    @Suppress("DEPRECATION")
+    private fun pintarBarras() {
+        window.statusBarColor = T.bg
+        window.navigationBarColor = T.bg
+        if (!T.escuro && Build.VERSION.SDK_INT >= 23) {
+            var f = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (Build.VERSION.SDK_INT >= 26) f = f or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            window.decorView.systemUiVisibility = f
+        }
+    }
+
+    // ---------------- montagem ----------------
+
+    private fun topo(): View {
+        val barra = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(12), dp(8), dp(8))
+        }
+        barra.addView(ImageView(this).apply { setImageResource(R.drawable.ic_jarvis) },
+            LinearLayout.LayoutParams(dp(28), dp(28)))
+        val nomes = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, 0, 0)
+        }
+        nomes.addView(TextView(this).apply {
+            text = "Jarvis"
+            textSize = 18f
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            setTextColor(T.texto)
+        })
+        status = TextView(this).apply {
+            textSize = 12f
+            setTextColor(T.fraco)
+            text = "● conectando…"
+        }
+        nomes.addView(status)
+        barra.addView(nomes, LinearLayout.LayoutParams(0, -2, 1f))
+        barra.addView(botaoTopo("＋") { limparConversa() })
+        barra.addView(botaoTopo("⋯") { abrirConfig() })
+        return barra
+    }
+
+    private fun botaoTopo(t: String, acao: () -> Unit) = TextView(this).apply {
+        text = t
+        textSize = 20f
+        gravity = Gravity.CENTER
+        setTextColor(T.texto)
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+        background = redondo(Color.TRANSPARENT, 22)
+        setOnClickListener { acao() }
+    }
+
+    private fun compositor(): View {
+        val base = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(8))
+        }
+        val caixa = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = redondo(T.painel, 24, T.borda)
+            setPadding(dp(14), dp(8), dp(10), dp(10))
+            elevation = dpf(1)
+        }
+        input = EditText(this).apply {
+            hint = "Fale com o Jarvis…"
+            setHintTextColor(T.fraco)
+            setTextColor(T.texto)
+            textSize = 16f
+            background = null
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            maxLines = 6
+        }
+        caixa.addView(input)
+
+        val linha = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        chipVoz = chip { Cfg.setFalar(this, !Cfg.falar(this)); if (!Cfg.falar(this)) tts?.stop(); pintarChips() }
+        chipTela = chip { Cfg.setVerTela(this, !Cfg.verTela(this)); pintarChips() }
+        chipWeb = chip { Cfg.setPesquisar(this, !Cfg.pesquisar(this)); pintarChips() }
+        chips.addView(chipVoz); chips.addView(chipTela); chips.addView(chipWeb)
+        val rolagemChips = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }
+        linha.addView(rolagemChips, LinearLayout.LayoutParams(0, -2, 1f))
+
+        btnMic = TextView(this).apply {
+            text = "🎤"
+            textSize = 17f
+            gravity = Gravity.CENTER
+            background = redondo(Color.TRANSPARENT, 20)
+            setOnClickListener { ouvir() }
+        }
+        linha.addView(btnMic, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
+        btnEnviar = TextView(this).apply {
+            text = "↑"
+            textSize = 19f
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(T.botaoTxt)
+            background = redondo(T.botao, 20)
+            setOnClickListener { enviar(input.text.toString()) }
+        }
+        linha.addView(btnEnviar, LinearLayout.LayoutParams(dp(40), dp(40)))
+        caixa.addView(linha)
+        pintarChips()
+
+        base.addView(caixa)
+        base.addView(TextView(this).apply {
+            text = "O Jarvis pode errar. Confira informações importantes."
+            textSize = 11f
+            setTextColor(T.fraco)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, 0)
+        })
+        return base
+    }
+
+    private fun chip(acao: () -> Unit) = TextView(this).apply {
+        textSize = 12f
+        setPadding(dp(10), dp(5), dp(10), dp(5))
+        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) }
+        setOnClickListener { acao() }
+    }
+
+    private fun pintarChips() {
+        fun p(v: TextView, texto: String, on: Boolean) {
+            v.text = texto
+            v.setTextColor(if (on) T.texto else T.fraco)
+            v.background = redondo(if (on) T.chipOn else T.painel, 14, T.borda)
+        }
+        p(chipVoz, if (Cfg.falar(this)) "🔊 Voz" else "🔇 Voz", Cfg.falar(this))
+        p(chipTela, "👁 Tela do PC", Cfg.verTela(this))
+        p(chipWeb, "🌐 Pesquisa", Cfg.pesquisar(this))
+    }
+
+    private fun mostrarTelaInicial() {
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val saud = when (h) { in 5..11 -> "Bom dia"; in 12..17 -> "Boa tarde"; else -> "Boa noite" }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        box.addView(ImageView(this).apply { setImageResource(R.drawable.ic_jarvis) },
+            LinearLayout.LayoutParams(dp(64), dp(64)))
+        box.addView(TextView(this).apply {
+            text = "$saud, ${Cfg.nome(this@MainActivity)}"
+            textSize = 26f
+            typeface = Typeface.SERIF
+            setTextColor(T.texto)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, dp(6))
+        })
+        box.addView(TextView(this).apply {
+            text = "Pergunte qualquer coisa, peça pra pesquisar\nou pra olhar a tela do PC."
+            textSize = 14f
+            setTextColor(T.fraco)
+            gravity = Gravity.CENTER
+        })
+        val wrap = FrameLayout(this)
+        wrap.addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        lista.addView(wrap, LinearLayout.LayoutParams(-1, -1).apply { topMargin = dp(100) })
+        inicial = wrap
+    }
+
+    // ---------------- mensagens ----------------
+
+    private fun sairDaTelaInicial() {
+        inicial?.let { lista.removeView(it) }
+        inicial = null
+    }
+
+    private fun minhaMensagem(texto: String) {
+        sairDaTelaInicial()
+        val tv = TextView(this).apply {
+            text = texto
+            textSize = 16f
+            setTextColor(T.texto)
+            setTextIsSelectable(true)
+            background = redondo(T.bolha, 20)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            maxWidth = (resources.displayMetrics.widthPixels * 0.78).toInt()
+        }
+        lista.addView(tv, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.END
+            topMargin = dp(16)
+        })
+        rolarPraBaixo()
+    }
+
+    private fun respostaJarvis(texto: String, fraco: Boolean = false): TextView {
+        sairDaTelaInicial()
+        val linha = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        linha.addView(ImageView(this).apply { setImageResource(R.drawable.ic_jarvis) },
+            LinearLayout.LayoutParams(dp(24), dp(24)).apply { topMargin = dp(2) })
+        val tv = TextView(this).apply {
+            text = texto
+            textSize = 16f
+            setLineSpacing(0f, 1.15f)
+            setTextColor(if (fraco) T.fraco else T.texto)
+            setTextIsSelectable(true)
+            setPadding(dp(12), 0, 0, 0)
+        }
+        linha.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
+        lista.addView(linha, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(18) })
+        rolarPraBaixo()
+        return tv
+    }
+
+    private fun rolarPraBaixo() = scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
 
     // ---------------- ações ----------------
 
@@ -138,29 +333,65 @@ class MainActivity : Activity() {
         val texto = textoBruto.trim()
         if (texto.isEmpty() || ocupado) return
         input.setText("")
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
         tts?.stop()
-        bolha(texto, true)
-        val pensando = bolha("pensando…", false)
+        minhaMensagem(texto)
+        val resp = respostaJarvis("pensando", fraco = true)
+        val anim = animarPontos(resp, "pensando")
         setOcupado(true)
         val limpar = limparNaProxima
         limparNaProxima = false
 
         Thread {
             val res = try {
-                Brain.perguntar(this, texto, limpar)
+                Brain.perguntar(this, texto, limpar) { aviso ->
+                    ui.post { anim.base = aviso.trimEnd('…') }
+                }
             } catch (t: Throwable) {
-                null.also { runOnUiThread { pensando.text = "⚠️ Não consegui falar com o Jarvis.\n${t.message}" } }
+                ui.post {
+                    anim.parar()
+                    resp.text = "Não consegui falar com o Jarvis.\n${t.message}"
+                    resp.setTextColor(T.erro)
+                }
+                null
             }
-            runOnUiThread {
+            ui.post {
                 setOcupado(false)
                 if (res != null) {
-                    pensando.text = res.texto
-                    status.text = if (res.origem == "PC") "🟢 conectado ao PC" else "🟡 PC fora — usando o Qwen do celular"
+                    anim.parar()
+                    resp.text = res.texto
+                    resp.setTextColor(T.texto)
+                    statusConectado(res.origem == "PC")
                     if (Cfg.falar(this) && ttsOk) tts?.speak(res.texto, TextToSpeech.QUEUE_FLUSH, null, "r")
                 }
                 rolarPraBaixo()
             }
         }.start()
+    }
+
+    /** "pensando." → "pensando.." → "pensando..." */
+    private inner class Pontos(val tv: TextView, var base: String) : Runnable {
+        private var n = 0
+        private var ativo = true
+        override fun run() {
+            if (!ativo) return
+            n = (n + 1) % 4
+            tv.text = base + ".".repeat(n)
+            ui.postDelayed(this, 400)
+        }
+        fun parar() { ativo = false; ui.removeCallbacks(this) }
+    }
+
+    private fun animarPontos(tv: TextView, base: String) = Pontos(tv, base).also { ui.post(it) }
+
+    private fun statusConectado(pc: Boolean) {
+        if (pc) {
+            status.text = "● conectado ao PC"
+            status.setTextColor(T.ok)
+        } else {
+            status.text = "● PC fora — usando o Qwen do celular"
+            status.setTextColor(T.alerta)
+        }
     }
 
     private fun ouvir() {
@@ -190,106 +421,59 @@ class MainActivity : Activity() {
     }
 
     private fun limparConversa() {
+        if (ocupado) return
+        tts?.stop()
         lista.removeAllViews()
         limparNaProxima = true
-        bolha("Conversa nova. O que manda?", false)
+        mostrarTelaInicial()
     }
 
     private fun testarConexao() {
-        status.text = "conectando…"
+        status.text = "● conectando…"
+        status.setTextColor(T.fraco)
         Thread {
-            val txt = try { "🟢 conectado ao PC (${Brain.ping(this)})" } catch (t: Throwable) {
-                "🔴 PC offline (${t.message}) — vou usar o Qwen do celular"
-            }
-            runOnUiThread { status.text = txt }
+            val ok = try { Brain.ping(this); true } catch (_: Throwable) { false }
+            ui.post { statusConectado(ok) }
         }.start()
     }
 
     private fun abrirConfig() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
+            setPadding(dp(22), dp(8), dp(22), 0)
         }
         fun campo(rotulo: String, valor: String, dica: String): EditText {
-            box.addView(TextView(this).apply { text = rotulo; setPadding(0, dp(10), 0, 0) })
+            box.addView(TextView(this).apply {
+                text = rotulo; textSize = 13f; setPadding(0, dp(12), 0, 0)
+            })
             return EditText(this).apply { setText(valor); hint = dica; setSingleLine() }.also { box.addView(it) }
         }
-        val pc = campo("Endereço do PC (aparece quando abre o Jarvis no PC)", Cfg.pc(this), "192.168.0.10:8765")
+        val nome = campo("Seu nome", Cfg.nome(this), "Noname")
+        val pc = campo("Endereço do PC (aparece na janela do Jarvis)", Cfg.pc(this), "192.168.0.10:8765")
         val chave = campo("Chave do PC", Cfg.chave(this), "ex: a1b2c3d4")
         val pocket = campo("Reserva: endereço do PocketPal", Cfg.pocketUrl(this), "http://127.0.0.1:8080")
         val pocketChave = campo("Reserva: chave do PocketPal", Cfg.pocketChave(this), "opcional")
 
-        AlertDialog.Builder(this)
-            .setTitle("Conexão")
+        AlertDialog.Builder(this, if (T.escuro) android.R.style.Theme_DeviceDefault_Dialog_Alert
+                                  else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
+            .setTitle("Configurações")
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Salvar") { _, _ ->
                 Cfg.salvar(this, pc.text.toString().trim(), chave.text.toString().trim(),
                     pocket.text.toString().trim().ifEmpty { "http://127.0.0.1:8080" },
-                    pocketChave.text.toString().trim())
+                    pocketChave.text.toString().trim(),
+                    nome.text.toString().trim().ifEmpty { "Noname" })
                 testarConexao()
+                if (inicial != null) { lista.removeAllViews(); mostrarTelaInicial() }
             }
             .setNegativeButton("Cancelar", null)
             .show()
     }
 
-    // ---------------- visual ----------------
-
-    private fun bolha(texto: String, minha: Boolean): TextView {
-        val tv = TextView(this).apply {
-            text = texto
-            textSize = 16f
-            setTextColor(if (minha) Color.parseColor("#06131A") else Color.parseColor("#E6F1FF"))
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            setTextIsSelectable(true)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(if (minha) ciano else Color.parseColor("#16213A"))
-                if (!minha) setStroke(dp(1), Color.parseColor("#1F4E66"))
-            }
-        }
-        val lp = LinearLayout.LayoutParams(-2, -2).apply {
-            topMargin = dp(6)
-            gravity = if (minha) Gravity.END else Gravity.START
-            if (minha) marginStart = dp(48) else marginEnd = dp(48)
-        }
-        lista.addView(tv, lp)
-        rolarPraBaixo()
-        return tv
-    }
-
-    private fun rolarPraBaixo() = scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
-
     private fun setOcupado(v: Boolean) {
         ocupado = v
-        btnEnviar.alpha = if (v) 0.4f else 1f
-        btnMic.alpha = if (v) 0.4f else 1f
-    }
-
-    private fun roundBtn(t: String, onClick: () -> Unit) = Button(this).apply {
-        text = t
-        textSize = 18f
-        setTextColor(bg)
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ciano) }
-        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-        setPadding(0, 0, 0, 0)
-        setOnClickListener { onClick() }
-    }
-
-    private fun iconBtn(t: String, onClick: () -> Unit) = Button(this).apply {
-        text = t
-        textSize = 18f
-        setBackgroundColor(Color.TRANSPARENT)
-        setTextColor(ciano)
-        layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-        setOnClickListener { onClick() }
-    }
-
-    private fun check(t: String, v: Boolean, on: (Boolean) -> Unit) = CheckBox(this).apply {
-        text = t
-        isChecked = v
-        setTextColor(Color.parseColor("#AFC2E0"))
-        textSize = 13f
-        setOnCheckedChangeListener { _, b -> on(b) }
+        btnEnviar.alpha = if (v) 0.35f else 1f
+        btnMic.alpha = if (v) 0.35f else 1f
     }
 
     override fun onDestroy() {

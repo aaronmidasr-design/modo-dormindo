@@ -5,6 +5,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** Configurações salvas. */
 object Cfg {
@@ -14,28 +18,33 @@ object Cfg {
     fun chave(c: Context): String = sp(c).getString("chave", "") ?: ""
     fun pocketUrl(c: Context): String = sp(c).getString("pocket", "http://127.0.0.1:8080") ?: ""
     fun pocketChave(c: Context): String = sp(c).getString("pocket_chave", "") ?: ""
+    fun nome(c: Context): String = sp(c).getString("nome", "Noname") ?: "Noname"
     fun verTela(c: Context) = sp(c).getBoolean("tela", true)
     fun falar(c: Context) = sp(c).getBoolean("falar", true)
+    fun pesquisar(c: Context) = sp(c).getBoolean("pesquisar", true)
 
-    fun salvar(c: Context, pc: String, chave: String, pocket: String, pocketChave: String) =
+    fun salvar(c: Context, pc: String, chave: String, pocket: String, pocketChave: String, nome: String) =
         sp(c).edit().putString("pc", pc).putString("chave", chave)
-            .putString("pocket", pocket).putString("pocket_chave", pocketChave).apply()
+            .putString("pocket", pocket).putString("pocket_chave", pocketChave)
+            .putString("nome", nome).apply()
 
     fun setVerTela(c: Context, v: Boolean) = sp(c).edit().putBoolean("tela", v).apply()
     fun setFalar(c: Context, v: Boolean) = sp(c).edit().putBoolean("falar", v).apply()
+    fun setPesquisar(c: Context, v: Boolean) = sp(c).edit().putBoolean("pesquisar", v).apply()
 }
 
 /** Resposta + de onde ela veio. */
 data class Resposta(val texto: String, val origem: String)
 
 /**
- * Manda a mensagem pro Jarvis do PC. Se o PC não responder,
- * tenta o Qwen do PocketPal no próprio celular (sem ver a tela).
+ * Manda a mensagem pro Jarvis do PC (que sabe a data, pesquisa e vê a tela).
+ * Se o PC não responder, usa o Qwen do PocketPal no próprio celular — com
+ * data/hora e pesquisa na internet feitas aqui pelo app.
  */
 object Brain {
-    private val historicoLocal = mutableListOf<Pair<String, String>>() // (role, texto) pro PocketPal
+    private val historicoLocal = mutableListOf<Pair<String, String>>()
 
-    fun perguntar(c: Context, texto: String, limpar: Boolean = false): Resposta {
+    fun perguntar(c: Context, texto: String, limpar: Boolean = false, aviso: (String) -> Unit = {}): Resposta {
         if (limpar) historicoLocal.clear()
         val erroPc: String = try {
             if (Cfg.pc(c).isBlank()) throw RuntimeException("PC não configurado")
@@ -44,7 +53,7 @@ object Brain {
             t.message ?: t.javaClass.simpleName
         }
         return try {
-            Resposta(perguntarPocket(c, texto), "celular")
+            Resposta(perguntarPocket(c, texto, aviso), "celular")
         } catch (t: Throwable) {
             throw RuntimeException("PC: $erroPc\nCelular: ${t.message ?: t.javaClass.simpleName}")
         }
@@ -80,11 +89,38 @@ object Brain {
         return json.getString("resposta")
     }
 
-    private fun perguntarPocket(c: Context, texto: String): String {
+    // ---------------- modo celular (PocketPal) ----------------
+
+    fun agora(): String =
+        SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy, HH:mm", Locale("pt", "BR")).format(Date())
+
+    private val precisaPesquisar = Regex(
+        "(hoje|amanh[ãa]|ontem|agora|atual|not[íi]cia|pre[çc]o|quanto custa|cota[çc][ãa]o|d[óo]lar|" +
+            "clima|tempo|chuva|temperatura|jogo|placar|resultado|campeonato|quem [ée]|quem foi|" +
+            "quando|onde fica|lan[çc]amento|novo|nova|pesquis|procura|busca)",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val sobreHora = Regex("(que horas|que dia [ée] hoje|qual a data|que data)", RegexOption.IGNORE_CASE)
+
+    private fun perguntarPocket(c: Context, texto: String, aviso: (String) -> Unit): String {
+        var system = "Você é o JARVIS, assistente pessoal do ${Cfg.nome(c)}. Responda em português do Brasil, " +
+            "de forma natural, curta e direta, sem markdown. Você é um assistente geral e ajuda com " +
+            "qualquer assunto. Agora é ${agora()} (horário do celular). Nunca invente fatos; se não souber, diga."
+
+        if (Cfg.pesquisar(c) && !sobreHora.containsMatchIn(texto) &&
+            (precisaPesquisar.containsMatchIn(texto) || (texto.contains("?") && texto.length > 25))
+        ) {
+            aviso("pesquisando na internet…")
+            val achado = WebSearch.pesquisar(texto)
+            if (achado.isNotBlank()) {
+                system += "\n\nResultados de uma pesquisa na internet agora (use-os e diga a fonte):\n$achado"
+            }
+        }
+        aviso("pensando…")
+
         historicoLocal.add("user" to texto)
-        val msgs = JSONArray().put(JSONObject().put("role", "system").put("content",
-            "Você é o JARVIS, assistente pessoal. Responda em português do Brasil, curto e direto, " +
-                "sem markdown. Agora você está rodando no celular e não consegue ver a tela do PC."))
+        val msgs = JSONArray().put(JSONObject().put("role", "system").put("content", system))
         historicoLocal.takeLast(8).forEach { (r, t) -> msgs.put(JSONObject().put("role", r).put("content", t)) }
 
         val body = JSONObject().put("model", "local").put("messages", msgs)
@@ -94,7 +130,12 @@ object Brain {
         val con = abrir("$base/v1/chat/completions", "POST", 3_000, 180_000)
         val k = Cfg.pocketChave(c)
         if (k.isNotBlank()) con.setRequestProperty("Authorization", "Bearer $k")
-        enviar(con, body)
+        try {
+            enviar(con, body)
+        } catch (t: Throwable) {
+            historicoLocal.removeAt(historicoLocal.lastIndex)
+            throw t
+        }
         val (code, resp) = ler(con)
         if (code != 200) {
             historicoLocal.removeAt(historicoLocal.lastIndex)
@@ -102,10 +143,12 @@ object Brain {
         }
         val out = JSONObject(resp).getJSONArray("choices").getJSONObject(0)
             .getJSONObject("message").optString("content")
-            .replace(Regex("(?s)<think>.*?</think>"), "").trim()
+            .replace(Regex("(?s)<think>.*?</think>"), "").replace("**", "").trim()
         historicoLocal.add("assistant" to out)
         return out
     }
+
+    // ---------------- HTTP ----------------
 
     private fun abrir(url: String, metodo: String, connect: Int, read: Int): HttpURLConnection {
         val con = URL(url).openConnection() as HttpURLConnection
@@ -131,4 +174,33 @@ object Brain {
             con.disconnect()
         }
     }
+}
+
+/** Pesquisa no DuckDuckGo (sem chave de API). */
+object WebSearch {
+    fun pesquisar(consulta: String, max: Int = 4): String {
+        return try {
+            val q = URLEncoder.encode(consulta.take(200), "UTF-8")
+            val con = URL("https://html.duckduckgo.com/html/?q=$q&kl=br-pt").openConnection() as HttpURLConnection
+            con.connectTimeout = 8_000
+            con.readTimeout = 10_000
+            con.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36")
+            con.setRequestProperty("Accept-Language", "pt-BR,pt;q=0.9")
+            val html = con.inputStream.bufferedReader().use { it.readText() }
+            con.disconnect()
+
+            val titulos = Regex("""class="result__a"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+                .findAll(html).map { limpar(it.groupValues[1]) }.toList()
+            val resumos = Regex("""class="result__snippet"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+                .findAll(html).map { limpar(it.groupValues[1]) }.toList()
+            titulos.zip(resumos).take(max).joinToString("\n") { (t, s) -> "- $t: $s" }
+        } catch (t: Throwable) {
+            ""
+        }
+    }
+
+    private fun limpar(h: String) = h.replace(Regex("<[^>]+>"), "")
+        .replace("&amp;", "&").replace("&quot;", "\"").replace("&#x27;", "'")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+        .replace(Regex("\\s+"), " ").trim()
 }
