@@ -274,17 +274,27 @@ class Janela:
         root.after(50, self._processar_fila)
 
     # ================================================= montagem geral
-    def montar(self, completo=False):
-        """completo=True redesenha tudo (troca de tema). Senão só a área principal,
-        montada fora da tela e trocada de uma vez — sem piscar nem travar."""
+    CACHEAVEIS = ("projetos", "projeto", "whats")
+
+    def montar(self, completo=False, usar_cache=False):
+        """Mostra a tela atual.
+        - completo=True: redesenha tudo (troca de tema).
+        - usar_cache=True: se essa página já foi aberta, só traz ela pra frente (instantâneo).
+        - senão: reconstrói a página atual (depois de editar algo).
+        A página nova é montada escondida e aparece POR CIMA da antiga já pronta: não duplica nem pisca."""
         T = self.T = TEMAS[self.tema_nome]
-        self.root.update_idletasks()
+        if self.root.winfo_width() <= 1:
+            self.root.update_idletasks()
         self._larg_estimada = max(300, min(self.LARGURA_MAX,
                                            self.root.winfo_width() - self.LARGURA_LATERAL - 48))
+        if not hasattr(self, "_paginas"):
+            self._paginas = {}
         if completo or getattr(self, "lateral", None) is None or not self.lateral.winfo_exists():
             for w in self.root.winfo_children():
                 if not isinstance(w, tk.Toplevel):
                     w.destroy()
+            self._paginas = {}
+            self._pagina_atual = None
             self._cache_img = {}
             self.root.configure(bg=T["bg"])
             barra_de_titulo_escura(self.root, self.tema_nome == "escuro")
@@ -292,23 +302,56 @@ class Janela:
             self.lateral.pack(side="left", fill="y")
             self.lateral.pack_propagate(False)
             self._montar_lateral()
-            antigo = None
         else:
-            antigo = self.principal
             self._atualizar_lateral()
-        self.rotulos.clear()
+
+        tipo = self.view[0]
+        if tipo == "chat" and self.view[1] not in J.conversas:
+            self.view = ("chat", J.conversa_recente("geral"))
+        J.CTX_VOZ = self.view[1] if tipo == "chat" else "geral"
+        chave = tuple(self.view)
+        pag = self._paginas.get(chave) if usar_cache else None
+        if pag is not None and not pag["frame"].winfo_exists():
+            pag = None
+        if pag is None:
+            velho = self._paginas.pop(chave, None)
+            pag = self._construir_pagina()
+            if tipo in self.CACHEAVEIS:
+                self._paginas[chave] = pag
+            if velho is not None and velho is not self._pagina_atual:
+                velho["frame"].destroy()
+
+        # mostra por cima e só então esconde/apaga a anterior
+        anterior = getattr(self, "_pagina_atual", None)
+        pag["frame"].place(x=self.LARGURA_LATERAL, y=0, relheight=1, relwidth=1, width=-self.LARGURA_LATERAL)
+        pag["frame"].lift()
+        self._pagina_atual = pag
+        self.principal, self.cv, self.rotulos = pag["frame"], pag["cv"], pag["rotulos"]
+        self._fotos = pag["fotos"]
+        self.ent = pag.get("ent")
+        if tipo != "chat":
+            self.atual = None
+        if anterior is not None and anterior is not pag:
+            if anterior in self._paginas.values():
+                self.root.after_idle(lambda f=anterior["frame"]: f.winfo_exists() and f is not self.principal
+                                     and f.place_forget())
+            else:
+                self.root.after_idle(anterior["frame"].destroy)
+        self._status(self.status_txt)
+
+    def _construir_pagina(self):
+        """Monta a página da view atual num frame novo (ainda não visível)."""
+        T = self.T
+        self.rotulos = []
         self._fotos = []
         self._imagens_pendentes = []
-        self.atual = None
         self.inicial = None
         self.cv = None
         self.ent = None
-        self.principal = tk.Frame(self.root, bg=T["bg"])   # monta escondido
+        self.principal = tk.Frame(self.root, bg=T["bg"])
         tipo = self.view[0]
-        J.CTX_VOZ = self.view[1] if tipo == "chat" else "geral"
         if tipo == "chat":
-            if self.view[1] not in J.conversas:
-                self.view = ("chat", J.conversa_recente("geral"))
+            self.atual = None
             self._montar_chat(self.view[1])
         elif tipo == "projetos":
             self._montar_projetos()
@@ -316,16 +359,27 @@ class Janela:
             self._montar_projeto(self.view[1], self.view[2] if len(self.view) > 2 else None)
         elif tipo == "whats":
             self._montar_whats()
-        self.principal.pack(side="left", fill="both", expand=True)   # mostra pronto
-        if antigo is not None:
-            antigo.destroy()
-        self._status(self.status_txt)
         if self._imagens_pendentes:
             self.root.after(15, self._carregar_imagens)
+        self._construido_em = time.time()
+        return {"frame": self.principal, "cv": self.cv, "rotulos": self.rotulos, "fotos": self._fotos, "ent": self.ent}
+
+    def _invalidar(self, *tipos):
+        """Esquece as páginas guardadas desses tipos (porque os dados mudaram)."""
+        for k in [k for k in self._paginas if k[0] in tipos]:
+            pag = self._paginas.pop(k)
+            if pag is not self._pagina_atual:
+                pag["frame"].destroy()
 
     def ir(self, *view):
-        self.view = view
-        self.montar()
+        if view[0] == "projeto" and len(view) == 2:      # abre na primeira parte
+            p = J.achar_projeto(view[1])
+            if p and p["partes"]:
+                view = ("projeto", view[1], p["partes"][0]["id"])
+        if tuple(view) == tuple(self.view) and getattr(self, "_pagina_atual", None) is not None:
+            return
+        self.view = tuple(view)
+        self.montar(usar_cache=True)
 
     # ================================================= barra lateral
     def _montar_lateral(self):
@@ -411,6 +465,7 @@ class Janela:
     # ================================================= área rolável centralizada
     def _area(self, pai):
         T = self.T
+        rotulos_pagina = self.rotulos
         cv = tk.Canvas(pai, bg=T["bg"], highlightthickness=0, bd=0)
         cv.pack(fill="both", expand=True)
         col = tk.Frame(cv, bg=T["bg"])
@@ -424,7 +479,7 @@ class Janela:
             larg = max(300, min(self.LARGURA_MAX, e.width - 48))
             cv.coords(win, e.width / 2, 0)
             cv.itemconfigure(win, width=larg)
-            for lbl, fator in self.rotulos:
+            for lbl, fator in rotulos_pagina:
                 try:
                     lbl.configure(wraplength=int(larg * fator))
                 except tk.TclError:
@@ -1594,10 +1649,14 @@ class Janela:
         elif tipo == "conversas":
             self._preencher_recentes()
         elif tipo == "projetos":
-            if self.view[0] in ("projetos", "projeto") and not self._tem_dialogo():
+            self._invalidar("projetos", "projeto")
+            if self.view[0] in ("projetos", "projeto") and not self._tem_dialogo() \
+                    and time.time() - getattr(self, "_construido_em", 0) > 0.5:
                 self.root.after(100, self._remontar_mantendo_rolagem)
         elif tipo in ("whats_config", "whats_log"):
-            if self.view[0] == "whats" and not self._tem_dialogo():
+            self._invalidar("whats")
+            if self.view[0] == "whats" and not self._tem_dialogo() \
+                    and time.time() - getattr(self, "_construido_em", 0) > 0.5:
                 self.root.after(100, self._remontar_mantendo_rolagem)
         elif tipo == "erro":
             if self.view[0] == "chat":
