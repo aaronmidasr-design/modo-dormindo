@@ -195,6 +195,51 @@ class Redondo(tk.Canvas):
         self.tag_lower("fundo")
 
 
+class BotaoIcone(tk.Canvas):
+    """Botãozinho de ícone igual ao do Claude (copiar, editar): cinza, fundo aparece ao passar o mouse."""
+
+    def __init__(self, pai, fundo, cor, hover_bg, icone, acao, tam=28, dica=None):
+        super().__init__(pai, width=tam, height=tam, bg=fundo, highlightthickness=0, bd=0, cursor="hand2")
+        self.fundo, self.cor, self.hover_bg, self.tam, self.acao = fundo, cor, hover_bg, tam, acao
+        self.icone = icone
+        self._desenhar(False)
+        self.bind("<Enter>", lambda e: self._desenhar(True))
+        self.bind("<Leave>", lambda e: self._desenhar(False))
+        self.bind("<Button-1>", lambda e: self.acao())
+
+    def trocar(self, icone, voltar_ms=None):
+        antigo = self.icone
+        self.icone = icone
+        self._desenhar(False)
+        if voltar_ms:
+            self.after(voltar_ms, lambda: self.winfo_exists() and self.trocar(antigo))
+
+    def _desenhar(self, hover):
+        self.delete("all")
+        t, c = self.tam, self.cor
+        if hover:
+            retangulo_redondo(self, 1, 1, t - 1, t - 1, 7, fill=self.hover_bg, outline=self.hover_bg)
+        m = t / 2
+        if self.icone == "copiar":
+            retangulo_redondo(self, m - 3, m - 6, m + 6, m + 3, 3, fill="", outline=c, width=1.4)
+            retangulo_redondo(self, m - 6, m - 3, m + 3, m + 6, 3, fill=self.hover_bg if hover else self.fundo,
+                              outline=c, width=1.4)
+        elif self.icone == "ok":
+            self.create_line(m - 5, m, m - 1.5, m + 4, m + 5.5, m - 4, fill=c, width=1.8, capstyle="round",
+                             joinstyle="round")
+        elif self.icone == "editar":       # lápis inclinado
+            import math
+            dx, dy = math.cos(-math.pi / 4), math.sin(-math.pi / 4)     # direção do lápis
+            nx, ny = -dy, dx                                            # largura
+            tx, ty = m - 5, m + 5                                       # ponta
+            w, cone, corpo = 2.3, 3.5, 14.5
+            def p(a, b):
+                return (tx + dx * a + nx * b, ty + dy * a + ny * b)
+            pts = [p(0, 0), p(cone, w), p(corpo, w), p(corpo, -w), p(cone, -w)]
+            self.create_polygon([v for q in pts for v in q], fill="", outline=c, width=1.4, joinstyle="round")
+            self.create_line(*p(corpo - 2.6, w), *p(corpo - 2.6, -w), fill=c, width=1.2)
+
+
 class BotaoRedondo(tk.Canvas):
     def __init__(self, pai, fundo, cor, cor_txt, texto, tam=34, fonte=None, hover=None):
         super().__init__(pai, width=tam, height=tam, bg=fundo, highlightthickness=0, bd=0, cursor="hand2")
@@ -715,13 +760,8 @@ class Janela:
     def _copiar(self, texto, aviso=None):
         self.root.clipboard_clear()
         self.root.clipboard_append(texto)
-        self._status("copiado ✓")
-        if aviso is not None:
-            try:
-                aviso.configure(text="✓ Copiado")
-                self.root.after(1500, lambda: aviso.winfo_exists() and aviso.configure(text="⧉ Copiar"))
-            except tk.TclError:
-                pass
+        if isinstance(aviso, BotaoIcone):
+            aviso.trocar("ok", 1500)
 
     def _placeholder(self, mostrar):
         T = self.T
@@ -770,8 +810,19 @@ class Janela:
             lbl = tk.Label(b.dentro, text=texto, font=self.f_txt, fg=T["texto"], bg=T["bolha"],
                            justify="left", wraplength=int(larg * 0.72))
             lbl.pack()
-            lbl.bind("<Button-3>", lambda e, l=lbl: self._menu([("Copiar mensagem", lambda: self._copiar(l.cget("text"))),
-                                                                ("Editar e mandar de novo", lambda: self._reusar(l.cget("text")))], e))
+            lbl.bind("<Button-3>", lambda e, l=lbl: self._menu([("Copiar", lambda: self._copiar(l.cget("text"))),
+                                                                ("Editar", lambda: self._reusar(l.cget("text")))], e))
+            acoes = tk.Frame(linha, bg=T["bg"], height=30)
+            acoes.pack(anchor="e", pady=(2, 0))
+            area = tk.Frame(acoes, bg=T["bg"])
+            bc = BotaoIcone(area, T["bg"], T["fraco"], T["bolha"], "copiar", lambda: None)
+            bc.acao = lambda l=lbl, b=bc: self._copiar(l.cget("text"), b)
+            be = BotaoIcone(area, T["bg"], T["fraco"], T["bolha"], "editar", lambda l=lbl: self._reusar(l.cget("text")))
+            be.pack(side="right")
+            bc.pack(side="right", padx=(0, 2))
+            acoes.pack_propagate(False)
+            acoes.configure(width=62)
+            self._mostrar_no_hover(linha, area)
             self.rotulos.append((lbl, 0.72))
             return lbl
         if quem == "erro":
@@ -789,14 +840,44 @@ class Janela:
         lbl = tk.Label(corpo, text=texto, font=self.f_txt, fg=T["texto"], bg=T["bg"],
                        justify="left", anchor="w", wraplength=int(larg * 0.92))
         lbl.pack(anchor="w")
-        cp = tk.Label(corpo, text="⧉ Copiar", font=self.f_peq, fg=T["fraco"], bg=T["bg"], cursor="hand2")
-        cp.pack(anchor="w", pady=(4, 0))
-        cp.bind("<Button-1>", lambda e, l=lbl, c=cp: self._copiar(l.cget("text"), c))
-        cp.bind("<Enter>", lambda e, c=cp: c.configure(fg=T["texto"]))
-        cp.bind("<Leave>", lambda e, c=cp: c.configure(fg=T["fraco"]))
-        lbl.bind("<Button-3>", lambda e, l=lbl: self._menu([("Copiar mensagem", lambda: self._copiar(l.cget("text")))], e))
+        barra = tk.Frame(corpo, bg=T["bg"])
+        barra.pack(anchor="w", pady=(6, 0))
+        cp = BotaoIcone(barra, T["bg"], T["fraco"], T["bolha"], "copiar", lambda: None)
+        cp.acao = lambda l=lbl, b=cp: self._copiar(l.cget("text"), b)
+        cp.pack(side="left")
+        lbl.bind("<Button-3>", lambda e, l=lbl: self._menu([("Copiar", lambda: self._copiar(l.cget("text")))], e))
         self.rotulos.append((lbl, 0.92))
         return lbl
+
+    def _mostrar_no_hover(self, linha, area):
+        """Os botões da sua mensagem só aparecem com o mouse em cima (igual no Claude)."""
+        estado = {"on": False}
+
+        def checar(_e=None):
+            try:
+                x, y = linha.winfo_pointerxy()
+                w = linha.winfo_containing(x, y)
+            except (tk.TclError, KeyError):
+                return
+            dentro = False
+            while w is not None:
+                if w == linha:
+                    dentro = True
+                    break
+                w = w.master
+            if dentro and not estado["on"]:
+                area.pack(fill="both", expand=True)
+                estado["on"] = True
+            elif not dentro and estado["on"]:
+                area.pack_forget()
+                estado["on"] = False
+
+        def ligar(w):
+            w.bind("<Enter>", checar, add="+")
+            w.bind("<Leave>", lambda e: linha.after(30, checar), add="+")
+            for f in w.winfo_children():
+                ligar(f)
+        linha.after(50, lambda: ligar(linha))
 
     def _reusar(self, texto):
         if self.ent is None:
