@@ -6,3 +6,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ModoDormindo"
 include(":app")
+include(":jarvis-app")

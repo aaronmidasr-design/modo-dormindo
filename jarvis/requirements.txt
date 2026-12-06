@@ -1,0 +1,9 @@
+faster-whisper
+sounddevice
+numpy
+keyboard
+mss
+pillow
+edge-tts
+pygame
+pyttsx3
