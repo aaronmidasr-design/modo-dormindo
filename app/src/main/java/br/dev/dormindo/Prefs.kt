@@ -55,6 +55,23 @@ object Prefs {
         return names.any { n.contains(it) }
     }
 
+    // ---- IA (PocketPal) ----
+    const val DEFAULT_PROMPT = "Você está respondendo mensagens de WhatsApp no lugar do dono deste " +
+        "celular, que está dormindo agora. Responda em português do Brasil, curto (1 ou 2 frases), " +
+        "informal e simpático. Deixe claro que é uma resposta automática e que ele responde quando " +
+        "acordar. Nunca marque compromissos, não prometa nada e não invente informações sobre ele."
+
+    fun aiMode(c: Context) = sp(c).getBoolean("ai", false)
+    fun setAiMode(c: Context, v: Boolean) = sp(c).edit().putBoolean("ai", v).apply()
+    fun aiUrl(c: Context): String = sp(c).getString("ai_url", "http://127.0.0.1:8080") ?: ""
+    fun setAiUrl(c: Context, v: String) = sp(c).edit().putString("ai_url", v).apply()
+    fun aiKey(c: Context): String = sp(c).getString("ai_key", "") ?: ""
+    fun setAiKey(c: Context, v: String) = sp(c).edit().putString("ai_key", v).apply()
+    fun aiPrompt(c: Context): String = sp(c).getString("ai_prompt", DEFAULT_PROMPT) ?: DEFAULT_PROMPT
+    fun setAiPrompt(c: Context, v: String) = sp(c).edit().putString("ai_prompt", v).apply()
+    fun webSearch(c: Context) = sp(c).getBoolean("web", true)
+    fun setWebSearch(c: Context, v: Boolean) = sp(c).edit().putBoolean("web", v).apply()
+
     fun alreadyReplied(c: Context, chat: String) =
         sp(c).getStringSet(KEY_REPLIED, emptySet())!!.contains(chat)
 
