@@ -27,7 +27,9 @@ import time
 import urllib.request
 
 # ===================== CONFIGURAÇÕES =====================
-MODELO = "qwen3-vl:4b-instruct"     # troque por "qwen3-vl:8b-instruct" se ficar com VRAM sobrando
+MODELO_PREFERIDO = "qwen3.5:9b"      # cérebro principal (cabe nos 8 GB da RTX 4060, vê imagens, usa ferramentas)
+MODELO_RESERVA = "qwen3-vl:4b-instruct"   # o antigo, usado enquanto o novo baixa
+MODELO = MODELO_PREFERIDO
 OLLAMA = "http://localhost:11434"
 TECLA = "f9"                         # segure pra falar
 VOZ = "pt-BR-AntonioNeural"          # ou "pt-BR-FranciscaNeural" (voz feminina)
@@ -576,8 +578,8 @@ def classificar_mensagem(contato, texto):
         f"Contato: {contato}\nMensagem: {texto[:1500]}\n"
         'Responda só com JSON: {"nivel": "...", "resumo": "..."}'
     )
-    corpo = {"model": MODELO, "messages": [{"role": "user", "content": prompt}], "stream": False,
-             "format": "json", "keep_alive": "30m", "options": {"temperature": 0, "num_predict": 80}}
+    corpo = _corpo({"messages": [{"role": "user", "content": prompt}], "stream": False,
+                    "format": "json", "options": {"temperature": 0, "num_predict": 80}})
     try:
         req = urllib.request.Request(f"{OLLAMA}/api/chat", data=json.dumps(corpo).encode(),
                                      headers={"Content-Type": "application/json"})
@@ -633,13 +635,11 @@ CTX_VOZ = "geral"      # a janela muda isso pra fala (F9/🎤) ir pra parte de p
 
 def _chamar_ollama(mensagens, usar_ferramentas):
     """Faz uma chamada com streaming. Devolve (texto, tool_calls)."""
-    corpo = {
-        "model": MODELO,
+    corpo = _corpo({
         "messages": mensagens,
         "stream": True,
-        "keep_alive": "30m",
         "options": {"num_ctx": 8192, "temperature": 0.7, "repeat_penalty": 1.15},
-    }
+    })
     if usar_ferramentas:
         corpo["tools"] = FERRAMENTAS
     req = urllib.request.Request(f"{OLLAMA}/api/chat", data=json.dumps(corpo).encode(),
@@ -1219,9 +1219,16 @@ def _titulo_spotify():
         return None
 
 
+_DESCANSA = re.compile(r"^(?:jarvis[,!.]?\s+)?(?:pode\s+)?(descansa|descansar|libera a placa|libera a gpu|"
+                       r"dorme|vai dormir|desliga o c[eé]rebro)\b", re.I)
+
+
 def comando_rapido(texto):
     """Pedidos que o PC resolve na hora, sem passar pelo modelo. Devolve a resposta ou None."""
     t = texto.strip()
+    if _DESCANSA.match(t):
+        descarregar_modelo()
+        return "Liberei a placa de vídeo. Na próxima pergunta eu carrego de novo."
     if _MUSICA.search(t):
         return musica_tocando()
     m = _ABRIR.match(t)
@@ -1633,15 +1640,174 @@ def ligar_escuta(ativa):
         threading.Thread(target=_loop_palavra, daemon=True).start()
 
 
-def checar_ollama():
+# ---------------------------- MODELO E PROTEÇÃO PRA JOGOS ----------------------------
+JOGO_ATIVO = False            # True = tem jogo aberto: o modelo sai da placa de vídeo e roda no processador
+_baixando = {"ativo": False, "pct": 0}
+
+# executáveis de jogos conhecidos (além disso, qualquer .exe dentro das pastas da Steam/Epic/Riot conta)
+JOGOS_CONHECIDOS = {
+    "fortniteclient-win64-shipping.exe", "robloxplayerbeta.exe", "valorant-win64-shipping.exe", "cs2.exe",
+    "gta5.exe", "gta5_enhanced.exe", "rocketleague.exe", "league of legends.exe", "r5apex.exe", "r5apex_dx12.exe",
+    "minecraft.windows.exe", "eldenring.exe", "cyberpunk2077.exe", "rdr2.exe", "fc25.exe", "fc26.exe",
+    "overwatch.exe", "destiny2.exe", "cod.exe", "dota2.exe", "rainbowsix.exe", "pubg-win64-shipping.exe",
+    "tslgame.exe", "fallguys_client_game.exe", "genshinimpact.exe", "zenlesszonezero.exe", "deadlock.exe",
+}
+_PASTAS_JOGO = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\ea games\\",
+                "\\ubisoft game launcher\\games\\")
+_NAO_JOGO = ("launcher", "crash", "unreal", "easyanticheat", "battleye", "helper", "webhelper", "setup", "install")
+
+
+def _corpo(extra):
+    """Monta o pedido pro Ollama já com as opções certas (placa ou processador)."""
+    opcoes = dict(extra.pop("options", {}))
+    if JOGO_ATIVO:
+        opcoes["num_gpu"] = 0          # tudo no processador: o jogo fica com a placa inteira
+    corpo = {"model": MODELO, "keep_alive": "2m" if JOGO_ATIVO else "30m", "options": opcoes, **extra}
+    if MODELO.startswith("qwen3.5"):
+        corpo["think"] = False         # responde direto (sem "pensar" antes), bem mais rápido
+    return corpo
+
+
+def modelos_instalados():
+    with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=5) as r:
+        return [m["name"] for m in json.load(r).get("models", [])]
+
+
+def _tem(nome, nomes):
+    return any(n == nome or n == nome + ":latest" for n in nomes)
+
+
+def baixar_modelo(nome, ev=lambda *a, **k: None):
+    """Baixa um modelo pelo Ollama mostrando o progresso. Devolve True se deu certo."""
+    _baixando.update(ativo=True, pct=0)
     try:
-        with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=5) as r:
-            nomes = [m["name"] for m in json.load(r).get("models", [])]
+        req = urllib.request.Request(f"{OLLAMA}/api/pull", data=json.dumps({"model": nome, "stream": True}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        ultimo = -1
+        with urllib.request.urlopen(req, timeout=3600) as r:
+            for linha in r:
+                if not linha.strip():
+                    continue
+                d = json.loads(linha)
+                if d.get("error"):
+                    raise RuntimeError(d["error"])
+                if d.get("total") and d.get("completed"):
+                    pct = int(d["completed"] * 100 / d["total"])
+                    if pct != ultimo:
+                        ultimo = pct
+                        _baixando["pct"] = pct
+                        ev("status", texto=f"baixando o cérebro novo: {pct}%")
+                if d.get("status") == "success":
+                    return True
+        return _tem(nome, modelos_instalados())
+    except Exception as e:
+        print(f"  (download do {nome} falhou: {e})")
+        return False
+    finally:
+        _baixando["ativo"] = False
+
+
+def descarregar_modelo(nome=None):
+    """Tira o modelo da placa de vídeo agora."""
+    try:
+        req = urllib.request.Request(f"{OLLAMA}/api/generate",
+                                     data=json.dumps({"model": nome or MODELO, "keep_alive": 0}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=30).read()
+    except Exception:
+        pass
+
+
+def aquecer():
+    """Carrega o modelo de antemão (a 1ª resposta sai mais rápida)."""
+    try:
+        req = urllib.request.Request(f"{OLLAMA}/api/generate",
+                                     data=json.dumps(_corpo({"prompt": ""})).encode(),
+                                     headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=180).read()
+    except Exception:
+        pass
+
+
+def preparar_modelo(ev=lambda *a, **k: None):
+    """Usa o Qwen3.5 9B. Se ainda não tiver, usa o antigo enquanto baixa o novo em segundo plano."""
+    global MODELO
+    nomes = modelos_instalados()
+    if _tem(MODELO_PREFERIDO, nomes):
+        MODELO = MODELO_PREFERIDO
+        return True
+    if _tem(MODELO_RESERVA, nomes):
+        MODELO = MODELO_RESERVA
+
+        def trocar_depois():
+            if baixar_modelo(MODELO_PREFERIDO, ev):
+                global MODELO
+                antigo = MODELO
+                MODELO = MODELO_PREFERIDO
+                descarregar_modelo(antigo)
+                ev("msg", texto="Pronto, troquei pro cérebro novo (Qwen3.5 9B). Pode testar.")
+                ev("status", texto="pronto")
+                if not JOGO_ATIVO:
+                    aquecer()
+        threading.Thread(target=trocar_depois, daemon=True).start()
+        return True
+    # não tem nenhum: baixa o novo agora
+    ev("status", texto="baixando o cérebro (só na 1ª vez)...")
+    if baixar_modelo(MODELO_PREFERIDO, ev):
+        MODELO = MODELO_PREFERIDO
+        return True
+    return False
+
+
+def _jogo_aberto():
+    """Nome do jogo aberto agora (ou None)."""
+    try:
+        import psutil
+    except Exception:
+        return None
+    for p in psutil.process_iter(["name", "exe"]):
+        try:
+            nome = (p.info.get("name") or "").lower()
+            if nome in JOGOS_CONHECIDOS:
+                return p.info["name"]
+            exe = (p.info.get("exe") or "").lower()
+            if exe.endswith(".exe") and any(d in exe for d in _PASTAS_JOGO) and not any(x in nome for x in _NAO_JOGO):
+                return p.info["name"]
+        except Exception:
+            continue
+    return None
+
+
+def vigiar_jogos():
+    """Fica de olho: abriu jogo → libera a placa; fechou → volta pra placa."""
+    global JOGO_ATIVO
+    while True:
+        try:
+            jogo = _jogo_aberto()
+            if jogo and not JOGO_ATIVO:
+                JOGO_ATIVO = True
+                descarregar_modelo()
+                print(f"\n🎮 {jogo} aberto — liberei a placa de vídeo")
+                evento("status", texto="🎮 jogo aberto: placa liberada")
+                evento("jogo", ativo=True, nome=jogo)
+            elif not jogo and JOGO_ATIVO:
+                JOGO_ATIVO = False
+                descarregar_modelo()          # tira a cópia do processador
+                print("\n🎮 jogo fechado — voltando pra placa de vídeo")
+                evento("status", texto="pronto")
+                evento("jogo", ativo=False)
+                aquecer()
+        except Exception:
+            pass
+        time.sleep(5)
+
+
+def checar_ollama():
+    """Só confere se o Ollama está rodando (o modelo é resolvido em preparar_modelo)."""
+    try:
+        modelos_instalados()
     except Exception:
         print("❌ O Ollama não está rodando. Abra o app do Ollama (ou rode 'ollama serve') e tente de novo.")
-        sys.exit(1)
-    if not any(n == MODELO or n.startswith(MODELO + ":") for n in nomes):
-        print(f"❌ O modelo {MODELO} não está baixado. Rode: ollama pull {MODELO}")
         sys.exit(1)
 
 
@@ -1652,17 +1818,13 @@ def main():
     print("  J.A.R.V.I.S. — iniciando")
     print("=" * 52)
     checar_ollama()
-    print("• Ollama OK")
+    preparar_modelo(lambda t, **d: print("  " + d.get("texto", "")) if t == "status" else None)
+    threading.Thread(target=vigiar_jogos, daemon=True).start()
+    print(f"• Ollama OK — usando {MODELO}")
     print("• Carregando o ouvido (Whisper)... na primeira vez ele baixa o modelo")
     carregar_whisper()
     print("• Esquentando o cérebro...")
-    try:
-        urllib.request.urlopen(urllib.request.Request(
-            f"{OLLAMA}/api/generate",
-            data=json.dumps({"model": MODELO, "prompt": "", "keep_alive": "30m"}).encode(),
-            headers={"Content-Type": "application/json"}), timeout=180).read()
-    except Exception:
-        pass
+    aquecer()
 
     threading.Thread(target=ouvir_tecla, daemon=True).start()
 

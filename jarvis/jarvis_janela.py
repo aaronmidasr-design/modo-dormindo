@@ -1428,6 +1428,10 @@ class Janela:
         self.montar()
 
     def _status(self, texto):
+        if texto == "pronto" and J._baixando["ativo"]:
+            texto = f"baixando o cérebro novo: {J._baixando['pct']}%"
+        elif texto == "pronto" and J.JOGO_ATIVO:
+            texto = "🎮 jogo aberto: placa liberada"
         self.status_txt = texto
         T = self.T
         cor = T["ok"] if texto.startswith("pronto") else T["gravando"] if texto.startswith("ouvindo") else T["fraco"]
@@ -1484,7 +1488,7 @@ class Janela:
         if pedido is not None:
             self._whats_digitado(*pedido)
             return
-        if J._MUSICA.search(texto) or J._ABRIR.match(texto):
+        if J._MUSICA.search(texto) or J._ABRIR.match(texto) or J._DESCANSA.match(texto):
             def rapido():
                 r = J.comando_rapido(texto)
                 if r:
@@ -1683,6 +1687,7 @@ def instalar_faltando(ev):
     """Instala (uma vez) as bibliotecas novas do requirements.txt que ainda não estão no PC."""
     try:
         import winrt.windows.media.control  # noqa: F401  (música tocando)
+        import psutil  # noqa: F401  (ver se tem jogo aberto)
         return
     except Exception:
         pass
@@ -1720,12 +1725,16 @@ def iniciar_sistemas(jan):
             if ollama_rodando():
                 break
         else:
-            ev("erro", texto=f"Não consegui falar com o Ollama ou o modelo {J.MODELO} não está baixado. "
-                             "Abra o Ollama e reinicie o Jarvis.")
+            ev("erro", texto="Não consegui falar com o Ollama. Abra o Ollama e reinicie o Jarvis.")
             ev("status", texto="sem cérebro")
             return
 
     instalar_faltando(ev)
+    if not J.preparar_modelo(ev):
+        ev("erro", texto=f"Não consegui baixar o modelo {J.MODELO_PREFERIDO}. Confira a internet e reinicie o Jarvis.")
+        ev("status", texto="sem cérebro")
+        return
+    threading.Thread(target=J.vigiar_jogos, daemon=True).start()
     ev("status", texto="carregando o microfone...")
     try:
         J.carregar_whisper()
@@ -1741,19 +1750,15 @@ def iniciar_sistemas(jan):
 
     threading.Thread(target=J.ouvir_tecla, daemon=True).start()
 
-    ev("status", texto="aquecendo...")
-    try:
-        import urllib.request
-        urllib.request.urlopen(urllib.request.Request(
-            f"{J.OLLAMA}/api/generate",
-            data=json.dumps({"model": J.MODELO, "prompt": "", "keep_alive": "30m"}).encode(),
-            headers={"Content-Type": "application/json"}), timeout=180).read()
-    except Exception:
-        pass
+    time.sleep(6)          # dá tempo do vigia ver se já tem jogo aberto
+    if not J.JOGO_ATIVO:
+        ev("status", texto="aquecendo...")
+        J.aquecer()
     if jan.cfg.get("escuta") and J.whisper_model is not None:
         J.ligar_escuta(True)
         jan.fila.put(("_chips", {}))
-    ev("status", texto="pronto")
+    if not J._baixando["ativo"]:
+        ev("status", texto="🎮 jogo aberto: placa liberada" if J.JOGO_ATIVO else "pronto")
     criar_atalho()
 
 

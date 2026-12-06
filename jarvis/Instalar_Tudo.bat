@@ -33,9 +33,9 @@ echo [3/4] Instalando as bibliotecas do Jarvis (pode demorar uns minutos)...
 %PY% -m pip install --upgrade pip >nul
 %PY% -m pip install -r requirements.txt || (echo. & echo Falhou instalar as bibliotecas. & pause & exit /b 1)
 
-echo [4/4] Baixando o modelo de visao (uns 3 GB)...
+echo [4/4] Baixando o modelo de visao (uns 6,6 GB)...
 ollama list >nul 2>nul || (start "" /min ollama serve & timeout /t 6 >nul)
-ollama pull qwen3-vl:4b-instruct || (echo. & echo Falhou baixar o modelo. & pause & exit /b 1)
+ollama pull qwen3.5:9b || (echo. & echo Falhou baixar o modelo. & pause & exit /b 1)
 
 echo ok> .instalado
 echo.
