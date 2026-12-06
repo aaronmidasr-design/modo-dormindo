@@ -185,6 +185,48 @@ object WhatsStore {
     // ---------- mandar pra qualquer contato ----------
     data class Contato(val nome: String, val numero: String)
 
+    // ---------- números aprendidos pelo próprio WhatsApp ----------
+    // A notificação do WhatsApp traz o "endereço" da conversa: 5551999998888@s.whatsapp.net pra pessoa
+    // e ...@g.us pra grupo. Assim o Jarvis aprende o número de quem te manda mensagem, mesmo sem estar
+    // salvo nos Contatos do celular, e nunca confunde com grupo.
+    private val JID = Regex("(\\d{8,15})@s\\.whatsapp\\.net")
+
+    fun numeroDaNotificacao(n: Notification, tag: String?): String? {
+        val fontes = mutableListOf<String?>(tag)
+        if (android.os.Build.VERSION.SDK_INT >= 26) fontes.add(n.shortcutId)
+        try {
+            n.extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.forEach { b ->
+                (b as? Bundle)?.let { fontes.add(it.toString()) }
+            }
+        } catch (_: Throwable) {}
+        for (f in fontes) {
+            if (f == null || f.contains("@g.us")) continue
+            JID.find(f)?.let { return it.groupValues[1] }
+        }
+        return null
+    }
+
+    @Synchronized
+    fun aprenderNumero(c: Context, nome: String, numero: String) {
+        val o = try { JSONObject(sp(c).getString("numeros", "{}")!!) } catch (_: Throwable) { JSONObject() }
+        if (o.optString(nome) == numero) return
+        o.put(nome, numero)
+        sp(c).edit().putString("numeros", o.toString()).apply()
+    }
+
+    fun numerosAprendidos(c: Context): List<Contato> {
+        val o = try { JSONObject(sp(c).getString("numeros", "{}")!!) } catch (_: Throwable) { JSONObject() }
+        return o.keys().asSequence().map { Contato(it, o.getString(it)) }.toList()
+    }
+
+    /** Procura primeiro em quem já te mandou mensagem no WhatsApp, depois nos Contatos do celular. */
+    fun buscar(c: Context, nome: String, comAgenda: Boolean): List<Contato> {
+        val doWhats = numerosAprendidos(c).filter { combina(nome, it.nome) || combina(nome, it.numero) }
+        val daAgenda = if (comAgenda) buscarNaAgenda(c, nome) else emptyList()
+        return (doWhats + daAgenda).distinctBy { digitos(it.numero).takeLast(9) }
+            .sortedBy { if (norm(it.nome) == norm(nome)) 0 else 1 }
+    }
+
     /** Procura na agenda do celular (precisa da permissão de contatos). */
     fun buscarNaAgenda(c: Context, nome: String): List<Contato> {
         val achados = mutableListOf<Contato>()

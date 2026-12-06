@@ -1417,7 +1417,7 @@ def mandar_whatsapp(contato, texto):
     erro = p.get("erro") or f"Não consegui mandar pro {contato}."
     if "achei" in erro.lower():
         envio_falho.update(texto=texto, quando=time.time())
-        erro += " Se o nome na agenda for outro, me diz \"tenta Fulano\" que eu mando a mesma mensagem."
+        erro += " Se o nome for outro, me diz \"tenta Fulano\" que eu mando a mesma mensagem."
     return erro
 
 

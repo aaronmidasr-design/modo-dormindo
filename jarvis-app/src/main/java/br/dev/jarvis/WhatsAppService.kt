@@ -27,6 +27,16 @@ class WhatsAppService : NotificationListenerService() {
         criarCanais(this)
         conectado = true
         thread(name = "jarvis-pedidos") { buscarPedidos() }
+        // aprende o número de quem já tem notificação aberta agora
+        try {
+            activeNotifications?.filter { it.packageName in pacotes }?.forEach { sbn ->
+                val ex = sbn.notification.extras
+                if (ex.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) ||
+                    ex.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE) != null) return@forEach
+                val nome = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: return@forEach
+                WhatsStore.numeroDaNotificacao(sbn.notification, sbn.tag)?.let { WhatsStore.aprenderNumero(this, nome, it) }
+            }
+        } catch (_: Throwable) {}
     }
 
     override fun onListenerDisconnected() {
@@ -64,11 +74,13 @@ class WhatsAppService : NotificationListenerService() {
         } else {
             val semPermissao = Build.VERSION.SDK_INT >= 23 &&
                 checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-            val achados = if (semPermissao) emptyList() else WhatsStore.buscarNaAgenda(this, contato)
+            val achados = WhatsStore.buscar(this, contato, !semPermissao)
             when {
-                semPermissao -> r.put("estado", "erro").put("erro",
-                    "O app Jarvis do celular não tem acesso aos contatos. Abra 💬 no app e toque em “Permitir contatos”.")
-                achados.isEmpty() -> r.put("estado", "erro").put("erro", "Não achei “$contato” nos contatos do celular.")
+                achados.isEmpty() && semPermissao -> r.put("estado", "erro").put("erro",
+                    "Ainda não sei o número do $contato. Quando ele te mandar uma mensagem no WhatsApp eu aprendo. " +
+                    "Ou abre 💬 no app do celular e toca em “Permitir contatos”.")
+                achados.isEmpty() -> r.put("estado", "erro").put("erro",
+                    "Ainda não sei o número do $contato no WhatsApp. Quando ele te mandar uma mensagem eu aprendo sozinho.")
                 else -> r.put("estado", "sem_conversa").put("numero", achados[0].numero).put("nome", achados[0].nome)
             }
         }
@@ -100,6 +112,8 @@ class WhatsAppService : NotificationListenerService() {
 
         val contato = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: return
         if (contato.isEmpty() || contato.equals("WhatsApp", true)) return
+        if (sbn.tag?.contains("@g.us") == true || (Build.VERSION.SDK_INT >= 26 && n.shortcutId?.contains("@g.us") == true)) return
+        WhatsStore.numeroDaNotificacao(n, sbn.tag)?.let { WhatsStore.aprenderNumero(this, contato, it) }
 
         // guarda o botão "Responder" pra poder responder por voz depois
         n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }?.let {

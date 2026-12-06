@@ -125,11 +125,13 @@ class EnvioWhats(private val a: Activity, private val escuro: Boolean) {
             avisar("Mandei pro $direto ✓")
             return
         }
-        // não tem conversa aberta: procura na agenda
+        // não tem conversa aberta: procura em quem já te mandou mensagem no WhatsApp
+        val doWhats = WhatsStore.buscar(a, contato, false)
+        if (doWhats.size == 1) { abrir(doWhats[0], texto); return }
         comPermissaoDeContatos {
-            val achados = WhatsStore.buscarNaAgenda(a, contato)
+            val achados = WhatsStore.buscar(a, contato, true)
             when {
-                achados.isEmpty() -> avisar("Não achei “$contato” nos seus contatos.")
+                achados.isEmpty() -> avisar("Ainda não sei o número do $contato no WhatsApp. Quando ele te mandar uma mensagem eu aprendo sozinho.")
                 achados.size == 1 -> abrir(achados[0], texto)
                 else -> AlertDialog.Builder(a, tema()).setTitle("Qual $contato?")
                     .setItems(achados.take(8).map { "${it.nome}  ·  ${it.numero}" }.toTypedArray()) { _, i ->
