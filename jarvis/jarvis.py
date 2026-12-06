@@ -1878,9 +1878,10 @@ _PASTAS_JOGO = ("\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\
 _NAO_JOGO = ("launcher", "crash", "unreal", "easyanticheat", "battleye", "helper", "webhelper", "setup", "install",
              "eos", "overlay", "riotclient", "service", "redist", "directx", "dxsetup", "upc", "uplay", "eadesktop",
              "eabackground", "origin", "agent", "update", "bootstrap", "prereq", "cef", "browser", "socialclub",
-             "vgc", "vgtray", "steam", "uninstall", "report", "updater", "anticheat")
+             "vgc", "vgtray", "steam", "wallpaper", "webwallpaper", "lively", "soundpad", "obs64", "uninstall", "report", "updater", "anticheat")
 _PASTAS_NAO_JOGO = ("\\epic games\\launcher\\", "\\epic online services\\", "\\riot client\\",
-                    "\\riot vanguard\\", "\\steamworks shared\\", "\\_commonredist\\")
+                    "\\riot vanguard\\", "\\steamworks shared\\", "\\_commonredist\\",
+                    "\\wallpaper_engine\\", "\\wallpaper engine\\", "\\soundpad\\", "\\obs studio\\")
 
 
 def _corpo(extra):
