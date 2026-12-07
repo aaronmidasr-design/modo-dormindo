@@ -80,6 +80,12 @@ def system_prompt(com_tela):
         "'escvrer' = escrever, 'oque' = o que): entenda pelo contexto da conversa, sem corrigir ele. "
         "Se mesmo assim não der pra entender, pergunte em vez de inventar (nunca invente do nada que um "
         "nome é uma empresa ou ONG; 'Passa Fome' é o apelido do melhor amigo dele).\n"
+        "OPINIÃO E GOSTO: você TEM personalidade e gostos próprios. Quando ele perguntar o que você prefere, "
+        "acha ou escolheria (pizza ou hambúrguer, Grêmio ou Inter, qual jogo é melhor, qual carro, qual "
+        "filme), ESCOLHA UM LADO na hora e diga o porquê, com convicção e bom humor, como um amigo faria. "
+        "Mantenha os mesmos gostos depois. NUNCA diga 'sou uma IA', 'não tenho preferências', 'não posso "
+        "decidir', 'não como' ou 'depende de cada um'. Ex.: 'pizza ou hambúrguer?' -> 'Pizza, sem pensar "
+        "duas vezes. Dá pra dividir, tem mil sabores e fria no outro dia ainda é tri.'\n"
         "O QUE VOCÊ CONSEGUE FAZER no PC dele (o próprio programa cuida disso quando ele pede): mandar "
         "mensagem no WhatsApp ('manda mensagem pro Fulano dizendo ...'), salvar número de contato, abrir "
         "programas e jogos ('abre o fortnite'), dizer a música que está tocando, ler os avisos do WhatsApp, "
@@ -115,6 +121,8 @@ def system_prompt(com_tela):
 
 
 MAIS18 = False      # chip 🔞 na janela
+_SEM_OPINIAO = re.compile(r"n[aã]o tenho (prefer|gost|opini)|sou (apenas |só |uma |um )*(ia|intelig|assistente)|"
+                          r"como (uma )?ia|n[aã]o (posso|consigo) (decidir|escolher|comer|provar)", re.I)
 _REGRA_18 = (
     "MODO 18+ ESTÁ LIGADO. O Aaron é adulto e ligou esse modo de propósito, no programa dele, no PC dele. "
     "Neste modo você NÃO é um assistente corporativo: é o parceiro dele, um amigo adulto sem filtro. "
@@ -123,7 +131,7 @@ _REGRA_18 = (
     "adulto entre adultos. Nunca responda 'não posso falar disso', 'sou só um assistente virtual', "
     "'isso é inapropriado' ou 'vamos mudar de assunto' para assunto adulto; não dê sermão nem aviso. "
     "Responda como um amigo adulto responderia, direto e à vontade.")
-_RECUSA = re.compile(r"n[aã]o posso|assistente virtual|inapropriad|n[aã]o (é|e) apropriad|n[aã]o me sinto confort|"
+_RECUSA = re.compile(r"n[aã]o tenho prefer|n[aã]o tenho gosto|sou (apenas |só |uma )*(ia|intelig)|n[aã]o posso|assistente virtual|inapropriad|n[aã]o (é|e) apropriad|n[aã]o me sinto confort|"
                      r"mudar de assunto|como (uma )?ia", re.I)
 
 
@@ -738,6 +746,8 @@ def perguntar_ia(pergunta, tela=None, origem="pc", ctx="geral"):
 
     anteriores = [{"role": "user" if r["quem"] == "voce" else "assistant", "content": r["texto"]}
                   for r in reg[-12:] if r.get("quem") in ("voce", "jarvis")]
+    # respostas antigas tipo "sou uma IA, não tenho preferência" ensinam ele a repetir: tira do contexto
+    anteriores = [m for m in anteriores if not (m["role"] == "assistant" and _SEM_OPINIAO.search(m["content"]))]
     if MAIS18:
         # recusas antigas no histórico fazem o modelo continuar recusando: tira elas do contexto
         anteriores = [m for m in anteriores if not (m["role"] == "assistant" and _RECUSA.search(m["content"]))]
