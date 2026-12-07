@@ -738,10 +738,17 @@ def perguntar_ia(pergunta, tela=None, origem="pc", ctx="geral", imagem=None):
     if imagem is None and _TELA_CEL.search(pergunta):
         evento("status", texto="olhando a tela do celular...")
         imagem, erro = print_do_celular()
-        if erro:
-            nota_cel = (f" Ele pediu pra você ver a tela do CELULAR, mas não deu: {erro}. Diga isso pra ele em "
-                        "uma frase. Se for porque está desligado, explique: no app Jarvis do celular, ⋯ › "
-                        "'Ativar ver tela'.")
+        if erro:      # responde direto o motivo, sem passar pelo modelo (ele inventava "não consigo ver")
+            resposta = f"Não consegui ver a tela do celular: {erro}."
+            if "desligado" in erro or "conectado" in erro:
+                resposta += (" Confere se o app Jarvis do celular está conectado no PC e se o “Jarvis vê a tela” "
+                             "está ativado em Acessibilidade.")
+            evento("inicio", ctx=ctx)
+            evento("token", texto=resposta, ctx=ctx)
+            evento("fim", texto=resposta, ctx=ctx)
+            guardar_troca(ctx, pergunta, resposta, origem)
+            evento("status", texto="pronto")
+            return resposta
     com_tela = imagem is None and not nota_cel and precisa_tela(pergunta, tela)
     msg = {"role": "user", "content": pergunta}
     if imagem:
@@ -1565,9 +1572,9 @@ def pegar_pedidos_whats():
         return novos
 
 
-_TELA_CEL = re.compile(r"\b(tela|print|screen)\s+d[oa]\s+(meu\s+|minha\s+)?(celular|cel|telefone|smartphone)|"
-                       r"(no|do)\s+(meu\s+)?(celular|cel)\s+(agora|aberto|t[aá]|tem|aparecendo)|"
-                       r"o que (tem|t[aá]|est[aá]) (aberto )?no (meu )?(celular|cel)", re.I)
+_TELA_CEL = re.compile(
+    r"(tela|print|screen|printa|aberto|aparecendo|vendo|v[eê]|olha|olhe|mostrando).{0,25}\b(celular|cel|telefone|smartphone)\b|"
+    r"\b(celular|cel|telefone)\b.{0,25}(tela|print|aberto|aparecendo|mostrando)", re.I)
 
 
 def print_do_celular(espera=12):

@@ -26,7 +26,7 @@ class WhatsAppService : NotificationListenerService() {
     override fun onListenerConnected() {
         criarCanais(this)
         conectado = true
-        thread(name = "jarvis-pedidos") { buscarPedidos() }
+        Pedidos.ligar(this, "whats")
         // aprende o número de quem já tem notificação aberta agora
         try {
             activeNotifications?.filter { it.packageName in pacotes }?.forEach { sbn ->
@@ -41,62 +41,16 @@ class WhatsAppService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         conectado = false
+        Pedidos.desligar("whats")
     }
 
     override fun onDestroy() {
         conectado = false
+        Pedidos.desligar("whats")
         super.onDestroy()
     }
 
     /** Fica conferindo se o PC pediu pra mandar alguma mensagem ("Jarvis, manda pro Fulano..."). */
-    private fun buscarPedidos() {
-        while (conectado) {
-            try {
-                if (Cfg.pc(this).isNotBlank()) {
-                    val r = Brain.pedidosWhats(this)
-                    r.optJSONObject("config")?.let { WhatsStore.aplicarDoPc(this, it) }
-                    r.optJSONObject("contatos")?.let { cs ->
-                        cs.keys().forEach { WhatsStore.aprenderNumero(this, it, cs.getString(it)) }
-                    }
-                    val arr = r.optJSONArray("pedidos")
-                    if (arr != null) for (i in 0 until arr.length()) executarPedido(arr.getJSONObject(i))
-                }
-            } catch (_: Throwable) {}
-            Thread.sleep(3000)
-        }
-    }
-
-    private fun executarPedido(p: org.json.JSONObject) {
-        if (p.optString("tipo") == "tela") {            // o PC quer ver a tela do celular
-            val r = org.json.JSONObject().put("id", p.optString("id"))
-            val (img, erro) = TelaService.capturarAgora()
-            if (img != null) r.put("estado", "ok").put("imagem", img) else r.put("estado", "erro").put("erro", erro)
-            try { Brain.resultadoWhats(this, r) } catch (_: Throwable) {}
-            return
-        }
-        val id = p.optString("id")
-        val contato = p.optString("contato")
-        val texto = p.optString("texto")
-        val r = org.json.JSONObject().put("id", id)
-        val direto = WhatsStore.contatoComResposta(contato)
-        if (direto != null && WhatsStore.responder(this, direto, texto)) {
-            r.put("estado", "enviado").put("nome", direto)
-        } else {
-            val semPermissao = Build.VERSION.SDK_INT >= 23 &&
-                checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-            val achados = WhatsStore.buscar(this, contato, !semPermissao)
-            when {
-                achados.isEmpty() && semPermissao -> r.put("estado", "erro").put("erro",
-                    "Ainda não sei o número do $contato. Quando ele te mandar uma mensagem no WhatsApp eu aprendo. " +
-                    "Ou abre 💬 no app do celular e toca em “Permitir contatos”.")
-                achados.isEmpty() -> r.put("estado", "erro").put("erro",
-                    "Ainda não sei o número do $contato no WhatsApp. Quando ele te mandar uma mensagem eu aprendo sozinho.")
-                else -> r.put("estado", "sem_conversa").put("numero", achados[0].numero).put("nome", achados[0].nome)
-            }
-        }
-        try { Brain.resultadoWhats(this, r) } catch (_: Throwable) {}
-    }
-
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         // a notificação sumiu (você leu no WhatsApp): o botão de resposta dela não vale mais
         if (sbn.packageName in pacotes) {

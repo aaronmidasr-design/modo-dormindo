@@ -41,15 +41,18 @@ class TelaService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instancia = this
+        Pedidos.ligar(this, "tela")      // atende o PC mesmo se o leitor de WhatsApp estiver desligado
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         instancia = null
+        Pedidos.desligar("tela")
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         instancia = null
+        Pedidos.desligar("tela")
         super.onDestroy()
     }
 
