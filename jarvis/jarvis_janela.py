@@ -268,6 +268,7 @@ class Janela:
         J.FALAR = self.cfg.get("falar", True)
         J.TELA = self.cfg.get("tela_modo", "auto")
         J.MAIS18 = bool(self.cfg.get("mais18", False))
+        J.VOZ = self.cfg.get("voz", J.VOZ_PADRAO)
         self.tema_nome = self.cfg.get("tema") or tema_do_windows()
         self.rotulos = []
         self.atual = None
@@ -682,6 +683,7 @@ class Janela:
         self.chip_tela = self._chip(linha, self.alternar_tela)
         self.chip_escuta = self._chip(linha, self.alternar_escuta)
         self.chip_18 = self._chip(linha, self.alternar_18)
+        self.chip_vozes = self._chip(linha, self.escolher_voz)
         self._atualizar_chips()
 
         self.btn_enviar = BotaoRedondo(linha, T["painel"], T["botao"], T["botao_txt"], "↑", 34, self.f_seta)
@@ -724,6 +726,8 @@ class Janela:
         self._pintar_chip(self.chip_escuta, "👂  Ouvindo “Jarvis”" if J.ESCUTA_ATIVA else "👂  “Jarvis” desligado",
                           J.ESCUTA_ATIVA)
         self._pintar_chip(self.chip_18, "🔞  18+ ligado" if J.MAIS18 else "🔞  18+", J.MAIS18)
+        nome_voz = next((n for v, n, _d in J.VOZES if v == J.VOZ), "voz")
+        self._pintar_chip(self.chip_vozes, f"🎙  {nome_voz}", False)
 
     def _colar(self, _e=None):
         try:
@@ -1768,6 +1772,56 @@ class Janela:
         salvar_config(self.cfg)
         self._atualizar_chips()
         self._status("diga “Jarvis” pra falar comigo" if novo else "pronto")
+
+    def escolher_voz(self):
+        T = self.T
+        top = tk.Toplevel(self.root, bg=T["bg"])
+        top.title("Voz do Jarvis")
+        top.transient(self.root)
+        top.resizable(False, False)
+        try:
+            if WIN:
+                top.iconbitmap(ICO)
+        except Exception:
+            pass
+        top.geometry("540x10")
+        tk.Label(top, text="Voz do Jarvis", font=self.f_titulo, fg=T["texto"], bg=T["bg"], anchor="w").pack(
+            fill="x", padx=22, pady=(18, 2))
+        tk.Label(top, text="Todas grátis. Clica em ▶ pra ouvir e em Usar pra escolher.", font=self.f_peq,
+                 fg=T["fraco"], bg=T["bg"], anchor="w").pack(fill="x", padx=22, pady=(0, 10))
+
+        def usar(v):
+            J.VOZ = v
+            self.cfg["voz"] = v
+            salvar_config(self.cfg)
+            self._atualizar_chips()
+            top.destroy()
+            self._status("voz trocada")
+
+        for v, nome, desc in J.VOZES:
+            atual = v == J.VOZ
+            cor = T["bolha"] if atual else T["painel"]
+            l = tk.Frame(top, bg=cor, highlightthickness=1, highlightbackground=T["borda"], padx=14, pady=10)
+            l.pack(fill="x", padx=22, pady=3)
+            self._pilula(l, "Usar", T["botao"], T["botao_txt"], lambda v=v: usar(v), fundo=cor).pack(side="right")
+            self._pilula(l, "▶ Ouvir", cor, T["texto"],
+                         lambda v=v: threading.Thread(target=J.testar_voz, args=(v,), daemon=True).start(),
+                         fundo=cor).pack(side="right", padx=6)
+            info = tk.Frame(l, bg=cor)
+            info.pack(side="left", fill="x", expand=True)
+            tk.Label(info, text=nome + ("   ✓ atual" if atual else ""), font=self.f_txt_b, fg=T["texto"], bg=cor,
+                     anchor="w").pack(fill="x")
+            tk.Label(info, text=desc, font=self.f_peq, fg=T["fraco"], bg=cor, anchor="w", justify="left",
+                     wraplength=260).pack(fill="x")
+        tk.Frame(top, bg=T["bg"], height=16).pack()
+        top.bind("<Escape>", lambda e: top.destroy())
+        top.geometry("")
+        top.update_idletasks()
+        top.geometry(f"540x{top.winfo_reqheight()}")
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - 540) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - top.winfo_reqheight()) // 3
+        top.geometry(f"+{max(0, x)}+{max(0, y)}")
+        barra_de_titulo_escura(top, self.tema_nome == "escuro")
 
     def alternar_18(self):
         J.MAIS18 = not J.MAIS18

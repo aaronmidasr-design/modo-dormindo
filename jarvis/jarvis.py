@@ -32,7 +32,18 @@ MODELO_RESERVA = "qwen3-vl:4b-instruct"   # o antigo, usado enquanto o novo baix
 MODELO = MODELO_PREFERIDO
 OLLAMA = "http://localhost:11434"
 TECLA = "f9"                         # segure pra falar
-VOZ = "pt-BR-AntonioNeural"          # ou "pt-BR-FranciscaNeural" (voz feminina)
+VOZ = "pt-BR-AntonioNeural"          # escolhida na janela (chip 🎙)
+VOZ_PADRAO = "pt-BR-AntonioNeural"
+# vozes grátis da Microsoft que falam português. As "Multilingual" são as mais naturais (mais novas).
+VOZES = [
+    ("pt-BR-AntonioNeural", "Antonio", "masculina · brasileira (a de sempre)"),
+    ("pt-BR-ThalitaMultilingualNeural", "Thalita", "feminina · brasileira · a mais natural"),
+    ("pt-BR-FranciscaNeural", "Francisca", "feminina · brasileira"),
+    ("en-US-AndrewMultilingualNeural", "Andrew", "masculina · bem natural · sotaque leve"),
+    ("en-US-BrianMultilingualNeural", "Brian", "masculina · bem natural · sotaque leve"),
+    ("fr-FR-RemyMultilingualNeural", "Remy", "masculina · natural · sotaque leve"),
+    ("it-IT-GiuseppeMultilingualNeural", "Giuseppe", "masculina · natural · sotaque leve"),
+]
 WHISPER = "small"                    # "base" = mais rápido, "medium" = entende melhor
 WHISPER_DEVICE = "cpu"               # "cuda" se tiver CUDA/cuDNN instalados
 TELA = "auto"                        # "auto" = só olha a tela quando a pergunta é sobre ela
@@ -788,6 +799,18 @@ def falar(texto, forcar=False):
         evento("status", texto="pronto")
 
 
+def testar_voz(voz):
+    """Toca uma amostra com a voz escolhida (sem mudar a atual)."""
+    global VOZ
+    antiga = VOZ
+    VOZ = voz
+    try:
+        parar_fala()
+        falar(f"E aí, {NOME}. Essa é a minha voz nova, o que tu achou? Bah, ficou tri, né?", forcar=True)
+    finally:
+        VOZ = antiga
+
+
 def _pedacos_fala(texto, tam=220):
     """Divide em pedaços de algumas frases: começa a falar o 1º enquanto prepara o próximo."""
     frases = re.split(r"(?<=[.!?…])\s+|\n+", texto.strip())
@@ -816,7 +839,12 @@ def _falar_edge(texto):
 
     def gerar(i, t):
         arq = os.path.join(tempfile.gettempdir(), f"jarvis_fala_{i % 3}.mp3")
-        asyncio.run(edge_tts.Communicate(t, VOZ, rate="+8%").save(arq))
+        try:
+            asyncio.run(edge_tts.Communicate(t, VOZ, rate="+8%").save(arq))
+        except Exception:
+            if VOZ == VOZ_PADRAO:
+                raise
+            asyncio.run(edge_tts.Communicate(t, VOZ_PADRAO, rate="+8%").save(arq))   # voz nova falhou
         return arq
 
     if not pygame.mixer.get_init():
