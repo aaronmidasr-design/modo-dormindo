@@ -1049,7 +1049,7 @@ def iniciar_servidor(chave):
             if not self._autorizado():
                 return self._json(401, {"erro": "chave errada"})
             if url.path == "/ping":
-                return self._json(200, {"ok": True, "modelo": MODELO, "nome": NOME})
+                return self._json(200, {"ok": True, "modelo": MODELO, "nome": NOME, "mais18": MAIS18})
             if url.path == "/projetos":
                 return self._json(200, {"projetos": resumo_projetos(), "status": STATUS_VALIDOS})
             if url.path.startswith("/arquivo/"):
@@ -1129,6 +1129,13 @@ def iniciar_servidor(chave):
             if self.path == "/whats/config":     # o celular mudou alguma configuração
                 aceitou = mudar_whats_config(dados, "celular")
                 return self._json(200, {"ok": True, "aceitou": aceitou, "config": whats_config()})
+
+            if self.path == "/ajustes":          # chips do celular (ex.: 🔞 18+) valem pro PC também
+                global MAIS18
+                if "mais18" in dados:
+                    MAIS18 = bool(dados["mais18"])
+                    evento("ajustes")
+                return self._json(200, {"ok": True, "mais18": MAIS18})
 
             if self.path == "/whats/resultado":
                 resultado_pedido_whats(dados)

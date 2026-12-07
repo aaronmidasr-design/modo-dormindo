@@ -2032,6 +2032,13 @@ class Janela:
             if d.get("origem") != "janela" and self._no_chat(ctx):
                 self._desenhar("voce", d["texto"], d.get("origem"))
                 self._no_fim()
+        elif tipo == "ajustes":
+            self.cfg["mais18"] = J.MAIS18
+            salvar_config(self.cfg)
+            try:
+                self._atualizar_chips()
+            except (tk.TclError, AttributeError):
+                pass
         elif tipo == "conversas":
             self._preencher_recentes()
         elif tipo == "projetos":

@@ -266,7 +266,12 @@ class MainActivity : Activity() {
         chipVoz = chip { Cfg.setFalar(this, !Cfg.falar(this)); if (!Cfg.falar(this)) tts?.stop(); pintarChips() }
         chipTela = chip { Cfg.setVerTela(this, !Cfg.verTela(this)); pintarChips() }
         chipWeb = chip { Cfg.setPesquisar(this, !Cfg.pesquisar(this)); pintarChips() }
-        chips.addView(chipVoz); chips.addView(chipTela); chips.addView(chipWeb)
+        chip18 = chip {
+            val novo = !Cfg.mais18(this)
+            Cfg.setMais18(this, novo); pintarChips()
+            Thread { try { Brain.ajustes(this, org.json.JSONObject().put("mais18", novo)) } catch (_: Throwable) {} }.start()
+        }
+        chips.addView(chipVoz); chips.addView(chipTela); chips.addView(chipWeb); chips.addView(chip18)
         val rolagemChips = android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(chips)
@@ -312,6 +317,8 @@ class MainActivity : Activity() {
         setOnClickListener { acao() }
     }
 
+    private lateinit var chip18: TextView
+
     private fun pintarChips() {
         fun p(v: TextView, texto: String, on: Boolean) {
             v.text = texto
@@ -321,6 +328,7 @@ class MainActivity : Activity() {
         p(chipVoz, if (Cfg.falar(this)) "🔊 Voz" else "🔇 Voz", Cfg.falar(this))
         p(chipTela, "👁 Tela do PC", Cfg.verTela(this))
         p(chipWeb, "🌐 Pesquisa", Cfg.pesquisar(this))
+        p(chip18, if (Cfg.mais18(this)) "🔞 18+ ligado" else "🔞 18+", Cfg.mais18(this))
     }
 
     private fun mostrarTelaInicial() {
@@ -619,7 +627,7 @@ class MainActivity : Activity() {
         Thread {
             val ok = try { Brain.ping(this); true } catch (t: Throwable) {
                 motivoPcFora = t.message ?: t.javaClass.simpleName; false }
-            ui.post { statusConectado(ok) }
+            ui.post { statusConectado(ok); pintarChips() }
             if (ok) sincronizar()
         }.start()
     }

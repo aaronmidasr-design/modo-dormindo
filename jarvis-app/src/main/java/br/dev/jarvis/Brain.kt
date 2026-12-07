@@ -30,6 +30,8 @@ object Cfg {
     fun verTela(c: Context) = sp(c).getBoolean("tela", true)
     fun falar(c: Context) = sp(c).getBoolean("falar", true)
     fun pesquisar(c: Context) = sp(c).getBoolean("pesquisar", true)
+    fun mais18(c: Context) = sp(c).getBoolean("mais18", false)
+    fun setMais18(c: Context, v: Boolean) = sp(c).edit().putBoolean("mais18", v).apply()
 
     fun salvar(c: Context, pc: String, chave: String, pocket: String, pocketChave: String, nome: String) =
         sp(c).edit().putString("pc", pc).putString("chave", chave)
@@ -74,7 +76,9 @@ object Brain {
         val (code, body) = ler(con)
         if (code == 401) throw RuntimeException("chave errada")
         if (code != 200) throw RuntimeException("HTTP $code")
-        return JSONObject(body).optString("modelo", "?")
+        val j = JSONObject(body)
+        if (j.has("mais18")) Cfg.setMais18(c, j.optBoolean("mais18"))     // o PC manda o estado do 18+
+        return j.optString("modelo", "?")
     }
 
     /** Conversa salva no PC: lista de (quem, texto, origem). */
@@ -130,6 +134,8 @@ object Brain {
     fun pedidosWhats(c: Context): JSONObject = postPc(c, "/whats/pendentes", JSONObject(), 8_000)
 
     fun mandarWhatsConfig(c: Context, j: JSONObject) { postPc(c, "/whats/config", j, 8_000) }
+
+    fun ajustes(c: Context, j: JSONObject) { postPc(c, "/ajustes", j, 8_000) }
 
     fun resultadoWhats(c: Context, r: JSONObject) { postPc(c, "/whats/resultado", r, 25_000) }
 
@@ -234,7 +240,11 @@ object Brain {
     private fun perguntarPocket(c: Context, texto: String, aviso: (String) -> Unit): String {
         var system = "Você é o JARVIS, assistente pessoal do ${Cfg.nome(c)}. Responda em português do Brasil, " +
             "de forma natural, curta e direta, sem markdown. Você é um assistente geral e ajuda com " +
-            "qualquer assunto. Agora é ${agora()} (horário do celular). Nunca invente fatos; se não souber, diga."
+            "qualquer assunto. Agora é ${agora()} (horário do celular). Nunca invente fatos; se não souber, diga. " +
+            "Você tem gostos e opinião própria: se ele perguntar o que você prefere, escolha um lado e diga o " +
+            "porquê; nunca diga que é uma IA sem preferências." +
+            (if (Cfg.mais18(c)) " MODO 18+ LIGADO: ele é adulto; pode falar palavrão, piada pesada e conversar " +
+                "abertamente sobre assuntos adultos, sem sermão." else "")
 
         if (Cfg.pesquisar(c) && !sobreHora.containsMatchIn(texto) &&
             (precisaPesquisar.containsMatchIn(texto) || (texto.contains("?") && texto.length > 25))
