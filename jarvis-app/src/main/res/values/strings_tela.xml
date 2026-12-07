@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tela_descricao">Deixa o Jarvis tirar um print da tela do celular só quando você pedir (pelo PC ou pelo bloco "Jarvis: ver tela"). O print vai pro seu PC e não fica salvo.</string>
+</resources>

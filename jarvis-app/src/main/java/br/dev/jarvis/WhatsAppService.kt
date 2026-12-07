@@ -67,6 +67,13 @@ class WhatsAppService : NotificationListenerService() {
     }
 
     private fun executarPedido(p: org.json.JSONObject) {
+        if (p.optString("tipo") == "tela") {            // o PC quer ver a tela do celular
+            val r = org.json.JSONObject().put("id", p.optString("id"))
+            val (img, erro) = TelaService.capturarAgora()
+            if (img != null) r.put("estado", "ok").put("imagem", img) else r.put("estado", "erro").put("erro", erro)
+            try { Brain.resultadoWhats(this, r) } catch (_: Throwable) {}
+            return
+        }
         val id = p.optString("id")
         val contato = p.optString("contato")
         val texto = p.optString("texto")

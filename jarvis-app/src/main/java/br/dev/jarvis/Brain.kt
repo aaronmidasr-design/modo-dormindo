@@ -52,11 +52,12 @@ data class Resposta(val texto: String, val origem: String)
 object Brain {
     private val historicoLocal = mutableListOf<Pair<String, String>>()
 
-    fun perguntar(c: Context, texto: String, limpar: Boolean = false, aviso: (String) -> Unit = {}): Resposta {
+    fun perguntar(c: Context, texto: String, limpar: Boolean = false, imagem: String? = null,
+                  aviso: (String) -> Unit = {}): Resposta {
         if (limpar) historicoLocal.clear()
         val erroPc: String = try {
             if (Cfg.pc(c).isBlank()) throw RuntimeException("PC não configurado")
-            return Resposta(perguntarPc(c, texto, limpar), "PC")
+            return Resposta(perguntarPc(c, texto, limpar, imagem), "PC")
         } catch (t: Throwable) {
             t.message ?: t.javaClass.simpleName
         }
@@ -130,7 +131,7 @@ object Brain {
 
     fun mandarWhatsConfig(c: Context, j: JSONObject) { postPc(c, "/whats/config", j, 8_000) }
 
-    fun resultadoWhats(c: Context, r: JSONObject) { postPc(c, "/whats/resultado", r, 8_000) }
+    fun resultadoWhats(c: Context, r: JSONObject) { postPc(c, "/whats/resultado", r, 25_000) }
 
     // ---------------- projetos (guardados no PC) ----------------
 
@@ -194,13 +195,14 @@ object Brain {
         return "http://$base$path"
     }
 
-    private fun perguntarPc(c: Context, texto: String, limpar: Boolean): String {
-        val body = JSONObject()
+    private fun perguntarPc(c: Context, texto: String, limpar: Boolean, imagem: String? = null): String {
+        val j = JSONObject()
             .put("texto", texto)
             .put("tela", Cfg.verTela(c))
             .put("limpar", limpar)
             .put("ctx", Cfg.conversaAtual(c))
-            .toString().toByteArray(Charsets.UTF_8)
+        if (imagem != null) j.put("imagem", imagem)
+        val body = j.toString().toByteArray(Charsets.UTF_8)
         val con = abrir(urlPc(c, "/chat"), "POST", 4_000, 300_000)
         con.setRequestProperty("X-Chave", Cfg.chave(c))
         enviar(con, body)
@@ -208,7 +210,7 @@ object Brain {
         val json = try { JSONObject(resp) } catch (_: Throwable) { JSONObject() }
         if (code == 404 && Cfg.conversaAtual(c) != "geral") {   // conversa apagada no PC
             Cfg.setConversaAtual(c, "geral")
-            return perguntarPc(c, texto, limpar)
+            return perguntarPc(c, texto, limpar, imagem)
         }
         if (code != 200) throw RuntimeException(json.optString("erro", "HTTP $code"))
         json.optString("ctx").takeIf { it.isNotBlank() }?.let { Cfg.setConversaAtual(c, it) }

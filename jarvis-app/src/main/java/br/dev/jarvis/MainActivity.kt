@@ -92,6 +92,33 @@ class MainActivity : Activity() {
         }
 
         if (Cfg.pc(this).isBlank()) abrirConfig()
+        receberPrint(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receberPrint(intent)
+    }
+
+    // print da tela vindo do bloco "Jarvis: ver tela"
+    private var printAnexado: String? = null
+
+    private fun receberPrint(i: Intent?) {
+        i ?: return
+        i.getStringExtra("print_erro")?.let {
+            respostaJarvis("Não consegui ver a tela: $it")
+            i.removeExtra("print_erro")
+        }
+        val caminho = i.getStringExtra("print") ?: return
+        i.removeExtra("print")
+        val f = java.io.File(caminho)
+        printAnexado = try { f.readText() } catch (_: Throwable) { null }
+        f.delete()
+        if (printAnexado != null) {
+            respostaJarvis("📱 Peguei o print da tela. O que tu quer saber dele?")
+            input.hint = "Pergunta sobre o print…"
+            input.requestFocus()
+        }
     }
 
     override fun onResume() {
@@ -406,10 +433,13 @@ class MainActivity : Activity() {
         setOcupado(true)
         val limpar = limparNaProxima
         limparNaProxima = false
+        val imagem = printAnexado
+        printAnexado = null
+        if (imagem != null) input.hint = "Fale com o Jarvis…"
 
         Thread {
             val res = try {
-                Brain.perguntar(this, texto, limpar) { aviso ->
+                Brain.perguntar(this, texto, limpar, imagem) { aviso ->
                     ui.post { anim.base = aviso.trimEnd('…') }
                 }
             } catch (t: Throwable) {
@@ -654,6 +684,12 @@ class MainActivity : Activity() {
                 if (mensagens.isEmpty()) redesenharTudo()
             }
             .setNegativeButton("Cancelar", null)
+            .setNeutralButton(if (TelaService.ligado()) "📱 Ver tela: ligado" else "📱 Ativar ver tela") { _, _ ->
+                android.widget.Toast.makeText(this,
+                    "Toque em “Jarvis vê a tela” e ative. Se estiver cinza: Config. do app Jarvis › ⋮ › Permitir configurações restritas.",
+                    android.widget.Toast.LENGTH_LONG).show()
+                startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
             .show()
     }
 
